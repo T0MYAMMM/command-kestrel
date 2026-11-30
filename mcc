@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Machine Command Center launcher for a source checkout: ./mcc [serve|mcp|check|...]
+# Builds on first use (and with `./mcc build`); in WSL it also builds the
+# Windows helper (mcc.exe).
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export MCC_HOME="$HERE"
+BIN="$HERE/target/release/mcc"
+NEED_WIN=0
+if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+  [[ -f "$HERE/target/x86_64-pc-windows-gnu/release/mcc.exe" ]] || NEED_WIN=1
+fi
+if [[ "${1:-}" == "build" || ! -x "$BIN" || "$NEED_WIN" == 1 ]]; then
+  make -C "$HERE" build >&2
+  [[ "${1:-}" == "build" ]] && exit 0
+fi
+exec "$BIN" "${@:-serve}"

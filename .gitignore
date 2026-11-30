@@ -1,0 +1,22 @@
+# build output
+/target/
+# local toolchain (zig, ffmpeg) and scratch frames
+/.devtools/
+# env files and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+# local data (the database lives in the user data folder by default)
+*.db
+*.db-wal
+*.db-shm
+# editor / OS
+.vscode/
+.idea/
+.DS_Store
+.playwright-mcp/
+# release packaging
+/dist/

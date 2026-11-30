@@ -1,0 +1,78 @@
+# Machine Command Center configuration (example with every default).
+#
+# Copy it to your user config file and change what you need; missing keys keep
+# their defaults:
+#   Linux, WSL, macOS: ~/.config/mcc/config.toml
+#   Windows:           %APPDATA%\mcc\config.toml
+# or point MCC_CONFIG at any file. `mcc config` prints this example.
+#
+# Thresholds drive the alerts ("Needs attention"), health bars and recommendations.
+# Sizes use binary units (1 GiB = 1024^3 bytes), like Windows Explorer and Task Manager.
+
+[server]
+port = 8765            # always bound to 127.0.0.1
+
+[intervals]            # seconds
+fast_active = 3        # CPU / memory / processes while a dashboard tab is visible
+fast_idle = 30         # same, when no tab is visible
+active_window = 20     # a tab counts as visible if it polled within this many seconds
+storage = 60           # volumes, VHDX sizes, df
+battery = 300
+history = 30           # how often a row is written to SQLite
+docker_df = 1800       # `docker system df` (only while Docker Desktop runs)
+
+[schedule]             # hours between automatic runs; 0 = only on request
+scan_windows = 24     # Windows and WSL only
+scan_unix = 24        # Linux, macOS, and the WSL distro
+disk_health = 24
+cleaner_report = 24
+startup_delay_min = 10 # wait this long after start before heavy scheduled jobs
+
+[thresholds]
+disk_free_pct_critical = 5
+disk_free_pct_watch = 15
+reclaimable_gib_watch = 10
+reclaimable_gib_info = 3
+mem_available_pct_critical = 8
+mem_available_pct_watch = 15
+vm_cache_gib_watch = 3
+wsl_swap_used_pct_watch = 50
+commit_pct_watch = 90
+battery_health_pct_watch = 80
+battery_health_pct_critical = 60
+ssd_used_pct_watch = 80
+ssd_temp_c_watch = 70
+cpu_temp_c_watch = 90
+proc_cpu_pct_high = 80
+proc_cpu_high_minutes = 5
+proc_mem_growth_mib = 200
+disk_full_days_critical = 3
+disk_full_days_watch = 14
+docker_reclaimable_gib_watch = 5
+stale_swap_gib_info = 1
+
+[targets]              # where the health bars put their target marker
+storage_free_pct = 20
+memory_available_pct = 25
+battery_health_pct = 80
+
+[paths]                # empty = platform default
+helper = ""            # WSL only: Windows mcc.exe (default: next to mcc, or the cross-compiled build)
+db = ""                # default: ~/.local/share/mcc, ~/Library/Application Support/mcc, %LOCALAPPDATA%\mcc
+windows_actions_dir = ""  # default: %LOCALAPPDATA%\mcc\actions
+cleaner_script = ""    # optional PowerShell cleanup script with -Action Report|Clean (see README)
+docker_cli = ""        # default: docker.exe in WSL, docker elsewhere
+
+[scan]                 # empty = platform default
+windows_root = ""      # default: the system drive, e.g. C:\
+unix_root = ""         # default: / on Linux and WSL, your home folder on macOS
+
+[ui]
+language = "en"        # en | id (the dashboard can switch it)
+
+[retention]
+raw_hours = 24
+hourly_days = 90
+
+[actions]
+grace_seconds = 6      # time to press "Undo" before an approved action starts

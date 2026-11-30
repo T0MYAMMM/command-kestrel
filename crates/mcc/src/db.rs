@@ -1,0 +1,468 @@
+//! SQLite storage: metric samples (raw for 24 h, then hourly for 90 days),
+//! the activity log, action runs, last scan results and maintenance state.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+use crate::util::now_ms;
+
+const HOUR_MS: u64 = 3_600_000;
+
+/// Database handle shared across threads.
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+/// (newly raised alert ids, resolved (id, level) pairs).
+pub type AlertDiff = (Vec<String>, Vec<(String, String)>);
+
+/// One point of a history series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Point {
+    pub ts: u64,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Db {
+    /// Open (and create) the database file.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        Self::init(conn)
+    }
+
+    /// In-memory database (tests).
+    #[cfg(test)]
+    pub fn memory() -> Self {
+        Self::init(Connection::open_in_memory().expect("sqlite memory")).expect("init")
+    }
+
+    fn init(conn: Connection) -> Result<Self, String> {
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA cache_size=-512;
+             CREATE TABLE IF NOT EXISTS samples(ts INTEGER NOT NULL, key TEXT NOT NULL, value REAL NOT NULL);
+             CREATE INDEX IF NOT EXISTS samples_key_ts ON samples(key, ts);
+             CREATE TABLE IF NOT EXISTS hourly(ts INTEGER NOT NULL, key TEXT NOT NULL, avg REAL, min REAL, max REAL, n INTEGER, PRIMARY KEY(key, ts));
+             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT);
+             CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+             CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, title TEXT NOT NULL, created_ts INTEGER NOT NULL,
+                 execute_at INTEGER NOT NULL, status TEXT NOT NULL, command TEXT, result TEXT, finished_ts INTEGER, backup TEXT, est_bytes INTEGER);
+             CREATE TABLE IF NOT EXISTS scans(kind TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS maintenance(task TEXT PRIMARY KEY, last_run INTEGER, status TEXT, duration_ms INTEGER, message TEXT);
+             CREATE TABLE IF NOT EXISTS alerts_seen(id TEXT PRIMARY KEY, level TEXT, first_ts INTEGER, last_ts INTEGER);
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .map_err(|e| e.to_string())?;
+        migrate(&conn).map_err(|e| e.to_string())?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Read one stored setting.
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.with(|c| {
+            c.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+        })
+        .ok()
+    }
+
+    /// Store one setting.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [key, value],
+            )
+            .map(|_| ())
+        })
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        let c = self.conn.lock().map_err(|e| e.to_string())?;
+        f(&c).map_err(|e| e.to_string())
+    }
+
+    /// Insert many samples at one timestamp in one transaction.
+    pub fn insert_samples(&self, ts: u64, rows: &[(String, f64)]) -> Result<(), String> {
+        let mut c = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut st = tx
+                .prepare_cached("INSERT INTO samples(ts, key, value) VALUES (?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for (k, v) in rows {
+                if v.is_finite() {
+                    st.execute(params![ts as i64, k, v])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Aggregate complete hours into `hourly`, then drop old raw and hourly rows.
+    pub fn rollup(&self, now: u64, raw_hours: u64, hourly_days: u64) -> Result<(u64, u64), String> {
+        let current_hour = now / HOUR_MS * HOUR_MS;
+        // Raw rows are only deleted in whole hours, so every hour that still has
+        // raw rows is complete and can be (re)aggregated safely.
+        let raw_cutoff = now.saturating_sub(raw_hours * HOUR_MS) / HOUR_MS * HOUR_MS;
+        let hourly_cutoff = now.saturating_sub(hourly_days * 24 * HOUR_MS);
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO hourly(ts, key, avg, min, max, n)
+                 SELECT (ts / ?1) * ?1 AS h, key, AVG(value), MIN(value), MAX(value), COUNT(*)
+                 FROM samples WHERE ts < ?2 GROUP BY key, h",
+                params![HOUR_MS as i64, current_hour as i64],
+            )?;
+            let raw = c.execute(
+                "DELETE FROM samples WHERE ts < ?1",
+                params![raw_cutoff as i64],
+            )?;
+            let old = c.execute(
+                "DELETE FROM hourly WHERE ts < ?1",
+                params![hourly_cutoff as i64],
+            )?;
+            c.execute(
+                "DELETE FROM events WHERE ts < ?1",
+                params![hourly_cutoff as i64],
+            )?;
+            Ok((raw as u64, old as u64))
+        })
+    }
+
+    /// History for one key between `from` and `to`, at most ~`max_points` points.
+    pub fn history(
+        &self,
+        key: &str,
+        from: u64,
+        to: u64,
+        max_points: u64,
+    ) -> Result<Vec<Point>, String> {
+        let width = ((to.saturating_sub(from)) / max_points.max(1)).max(1);
+        self.with(|c| {
+            let mut out = Vec::new();
+            let mut st = c.prepare_cached(
+                "SELECT (ts / ?1) * ?1 AS b, AVG(avg), MIN(min), MAX(max) FROM (
+                    SELECT ts, avg, min, max FROM hourly WHERE key = ?2 AND ts >= ?3 AND ts <= ?4
+                      AND ts < (SELECT COALESCE(MIN(ts), ?4 + 1) FROM samples WHERE key = ?2)
+                    UNION ALL
+                    SELECT ts, value, value, value FROM samples WHERE key = ?2 AND ts >= ?3 AND ts <= ?4
+                 ) GROUP BY b ORDER BY b",
+            )?;
+            let rows = st.query_map(params![width as i64, key, from as i64, to as i64], |r| {
+                Ok(Point { ts: r.get::<_, i64>(0)? as u64, avg: r.get(1)?, min: r.get(2)?, max: r.get(3)? })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Distinct metric keys that have data.
+    pub fn keys(&self) -> Result<Vec<String>, String> {
+        self.with(|c| {
+            let mut st =
+                c.prepare("SELECT key FROM samples UNION SELECT key FROM hourly ORDER BY 1")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// Append to the activity log.
+    pub fn event(&self, level: &str, kind: &str, title: &str, detail: &str) {
+        let _ = self.with(|c| {
+            c.execute(
+                "INSERT INTO events(ts, level, kind, title, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![now_ms() as i64, level, kind, title, detail],
+            )
+        });
+    }
+
+    /// Most recent events first.
+    pub fn events(&self, limit: u32) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut st = c.prepare_cached("SELECT id, ts, level, kind, title, detail FROM events ORDER BY ts DESC, id DESC LIMIT ?1")?;
+            let rows = st.query_map(params![limit], |r| {
+                Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "level": r.get::<_, String>(2)?,
+                    "kind": r.get::<_, String>(3)?, "title": r.get::<_, String>(4)?, "detail": r.get::<_, Option<String>>(5)?}))
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Store the latest result of a scan kind.
+    pub fn put_scan(&self, kind: &str, data: &Value) -> Result<(), String> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO scans(kind, ts, data) VALUES (?1, ?2, ?3)",
+                params![kind, now_ms() as i64, data.to_string()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Latest result of a scan kind with its timestamp.
+    pub fn get_scan(&self, kind: &str) -> Option<(u64, Value)> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT ts, data FROM scans WHERE kind = ?1",
+                params![kind],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .and_then(|(ts, d)| serde_json::from_str(&d).ok().map(|v| (ts, v)))
+    }
+
+    /// Record a maintenance task run.
+    pub fn mark_task(&self, task: &str, status: &str, duration_ms: u64, message: &str) {
+        let _ = self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO maintenance(task, last_run, status, duration_ms, message) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![task, now_ms() as i64, status, duration_ms as i64, message],
+            )
+        });
+    }
+
+    /// Last run of a maintenance task.
+    pub fn task(&self, task: &str) -> Option<(u64, String, u64, String)> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT last_run, status, duration_ms, message FROM maintenance WHERE task = ?1",
+                params![task],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get(3)?,
+                    ))
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Track alert transitions; returns (new ids, resolved ids).
+    pub fn sync_alerts(&self, current: &[(String, String)]) -> Result<AlertDiff, String> {
+        let now = now_ms() as i64;
+        self.with(|c| {
+            let mut seen: Vec<(String, String)> = {
+                let mut st = c.prepare("SELECT id, level FROM alerts_seen")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut new = Vec::new();
+            for (id, level) in current {
+                let known = seen.iter().position(|(s, _)| s == id);
+                match known {
+                    Some(i) => {
+                        seen.remove(i);
+                        c.execute("UPDATE alerts_seen SET last_ts = ?2, level = ?3 WHERE id = ?1", params![id, now, level])?;
+                    }
+                    None => {
+                        new.push(id.clone());
+                        c.execute("INSERT INTO alerts_seen(id, level, first_ts, last_ts) VALUES (?1, ?2, ?3, ?3)", params![id, level, now])?;
+                    }
+                }
+            }
+            for (id, _) in &seen {
+                c.execute("DELETE FROM alerts_seen WHERE id = ?1", params![id])?;
+            }
+            Ok((new, seen))
+        })
+    }
+
+    /// Create an action run in `pending` state.
+    pub fn create_run(
+        &self,
+        action_id: &str,
+        title: &str,
+        execute_at: u64,
+        command: &str,
+        est: Option<u64>,
+    ) -> Result<i64, String> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO runs(action_id, title, created_ts, execute_at, status, command, est_bytes) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
+                params![action_id, title, now_ms() as i64, execute_at as i64, command, est.map(|v| v as i64)],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// Update a run's status (and optionally result/backup).
+    pub fn update_run(
+        &self,
+        id: i64,
+        status: &str,
+        result: Option<&str>,
+        backup: Option<&str>,
+    ) -> Result<(), String> {
+        let finished =
+            matches!(status, "done" | "failed" | "cancelled" | "reverted").then(|| now_ms() as i64);
+        self.with(|c| {
+            c.execute(
+                "UPDATE runs SET status = ?2, result = COALESCE(?3, result), backup = COALESCE(?4, backup), finished_ts = COALESCE(?5, finished_ts) WHERE id = ?1",
+                params![id, status, result, backup, finished],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Runs, newest first.
+    pub fn runs(&self, limit: u32) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT id, action_id, title, created_ts, execute_at, status, command, result, finished_ts, backup, est_bytes FROM runs ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = st.query_map(params![limit], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "action_id": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?,
+                    "created_ts": r.get::<_, i64>(3)?, "execute_at": r.get::<_, i64>(4)?, "status": r.get::<_, String>(5)?,
+                    "command": r.get::<_, Option<String>>(6)?, "result": r.get::<_, Option<String>>(7)?,
+                    "finished_ts": r.get::<_, Option<i64>>(8)?, "has_backup": r.get::<_, Option<String>>(9)?.is_some(),
+                    "est_bytes": r.get::<_, Option<i64>>(10)?,
+                }))
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// One run with its backup path.
+    pub fn run(&self, id: i64) -> Option<(String, String, Option<String>)> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT action_id, status, backup FROM runs WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Runs due now, or waiting on an external (Windows) script.
+    pub fn due_runs(&self, now: u64) -> Vec<(i64, String, String)> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT id, action_id, status FROM runs WHERE (status = 'pending' AND execute_at <= ?1) OR status = 'external'")?;
+            let rows = st.query_map(params![now as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Mark one pending run as cancelled (the Undo button). Returns true if it was pending.
+    pub fn cancel_pending(&self, id: i64) -> bool {
+        self.with(|c| c.execute("UPDATE runs SET status = 'cancelled', finished_ts = ?2 WHERE id = ?1 AND status = 'pending'", params![id, now_ms() as i64]))
+            .map(|n| n == 1)
+            .unwrap_or(false)
+    }
+}
+
+/// Schema/data upgrades, tracked with `PRAGMA user_version`.
+fn migrate(c: &Connection) -> rusqlite::Result<()> {
+    let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v < 1 {
+        // 0.1 (single-platform) → 0.2: host-neutral history keys and English level ids.
+        c.execute_batch(
+            "BEGIN;
+             UPDATE samples SET key = 'host.' || substr(key, 5) WHERE key LIKE 'win.%';
+             UPDATE hourly SET key = 'host.' || substr(key, 5) WHERE key LIKE 'win.%'
+                 AND NOT EXISTS (SELECT 1 FROM hourly h2 WHERE h2.key = 'host.' || substr(hourly.key, 5) AND h2.ts = hourly.ts);
+             INSERT INTO samples(ts, key, value) SELECT ts, 'sys.free', value FROM samples WHERE key = 'vol.C.free';
+             INSERT INTO samples(ts, key, value) SELECT ts, 'sys.used', value FROM samples WHERE key = 'vol.C.used';
+             INSERT OR IGNORE INTO hourly(ts, key, avg, min, max, n) SELECT ts, 'sys.free', avg, min, max, n FROM hourly WHERE key = 'vol.C.free';
+             INSERT OR IGNORE INTO hourly(ts, key, avg, min, max, n) SELECT ts, 'sys.used', avg, min, max, n FROM hourly WHERE key = 'vol.C.used';
+             UPDATE events SET level = 'critical' WHERE level = 'kritis';
+             UPDATE events SET level = 'watch' WHERE level = 'pantau';
+             UPDATE alerts_seen SET level = 'critical' WHERE level = 'kritis';
+             UPDATE alerts_seen SET level = 'watch' WHERE level = 'pantau';
+             UPDATE scans SET kind = 'unix' WHERE kind = 'wsl';
+             PRAGMA user_version = 1;
+             COMMIT;",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_history_and_rollup() {
+        let db = Db::memory();
+        let base = 100 * HOUR_MS;
+        for i in 0..120u64 {
+            db.insert_samples(base + i * 60_000, &[("k".into(), i as f64)])
+                .unwrap();
+        }
+        let h = db.history("k", base, base + 2 * HOUR_MS, 4).unwrap();
+        assert!(!h.is_empty() && h.len() <= 5);
+        // roll up with "now" 30h later: everything becomes hourly, raw is gone
+        db.rollup(base + 30 * HOUR_MS, 24, 90).unwrap();
+        let h2 = db.history("k", base, base + 2 * HOUR_MS, 10).unwrap();
+        assert_eq!(h2.len(), 2, "two complete hours survive as hourly rows");
+        let raw: i64 = db
+            .with(|c| c.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(raw, 0);
+    }
+
+    #[test]
+    fn rollup_keeps_hourly_for_recent_hours() {
+        let db = Db::memory();
+        let now = 1000 * HOUR_MS + 10;
+        for i in 0..60u64 {
+            db.insert_samples(now - 3 * HOUR_MS + i * 60_000, &[("k".into(), 2.0)])
+                .unwrap();
+        }
+        db.rollup(now, 24, 90).unwrap();
+        let n: i64 = db
+            .with(|c| c.query_row("SELECT COUNT(*) FROM hourly", [], |r| r.get(0)))
+            .unwrap();
+        assert!(n >= 1);
+        let h = db.history("k", now - 4 * HOUR_MS, now, 100).unwrap();
+        assert!(h.iter().all(|p| (p.avg - 2.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn alert_transitions() {
+        let db = Db::memory();
+        let (new, gone) = db.sync_alerts(&[("a".into(), "critical".into())]).unwrap();
+        assert_eq!(new, vec!["a".to_string()]);
+        assert!(gone.is_empty());
+        let (new, gone) = db.sync_alerts(&[]).unwrap();
+        assert!(new.is_empty());
+        assert_eq!(gone.len(), 1);
+    }
+
+    #[test]
+    fn run_cancel_only_when_pending() {
+        let db = Db::memory();
+        let id = db
+            .create_run("x", "X", now_ms() + 5000, "cmd", None)
+            .unwrap();
+        assert!(db.cancel_pending(id));
+        assert!(!db.cancel_pending(id));
+    }
+}

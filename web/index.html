@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Machine Command Center</title>
+  <meta name="description" content="Local machine monitor: storage, memory, processes, battery." data-i18n-attr="content:meta.description">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2323261f'/%3E%3Cpath d='M9 22V10l7 7 7-7v12' fill='none' stroke='%23fbfaf6' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">M</span><span>Machine</span></div>
+      <nav class="tabs" aria-label="Main navigation" data-i18n-attr="aria-label:nav.main">
+        <div class="tabs-inner" role="tablist" id="tabs"></div>
+      </nav>
+      <div class="top-actions">
+        <div class="seg lang-seg" role="group" aria-label="Language" data-i18n-attr="aria-label:nav.language" id="lang">
+          <button type="button" data-lang="en" lang="en" title="English" aria-pressed="true">EN</button><button type="button" data-lang="id" lang="id" title="Bahasa Indonesia" aria-pressed="false">ID</button>
+        </div>
+        <button class="pill-btn" id="btn-palette" type="button" title="Search (Ctrl+K)" data-i18n-attr="title:nav.searchTitle"><span id="ic-search"></span><span data-i18n="nav.search">Search</span></button>
+        <div style="position:relative">
+          <button class="icon-btn" id="btn-bell" type="button" aria-label="Notifications" data-i18n-attr="aria-label:nav.notifications" aria-expanded="false"><span id="ic-bell"></span><span class="dot" id="bell-dot" hidden></span></button>
+          <div class="notif" id="notif" hidden></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="page-head">
+      <div>
+        <div class="greet" id="greet">&nbsp;</div>
+        <h1 class="page-title" id="page-title">Command center</h1>
+      </div>
+      <span class="chip" id="machine-chip">&nbsp;</span>
+      <div class="head-right">
+        <span class="chip live" id="live"><span class="pulse"></span><span id="live-text" data-i18n="live.connecting">Connecting…</span></span>
+        <label class="range">
+          <select id="range" aria-label="Chart time range" data-i18n-attr="aria-label:range.label">
+            <option value="1h" data-i18n="range.opt.1h">Last hour</option>
+            <option value="24h" selected data-i18n="range.opt.24h">Last 24 hours</option>
+            <option value="7d" data-i18n="range.opt.7d">Last 7 days</option>
+            <option value="30d" data-i18n="range.opt.30d">Last 30 days</option>
+            <option value="90d" data-i18n="range.opt.90d">Last 90 days</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <main>
+      <section class="view" id="view-command"></section>
+      <section class="view" id="view-storage" hidden></section>
+      <section class="view" id="view-memory" hidden></section>
+      <section class="view" id="view-processes" hidden></section>
+      <section class="view" id="view-battery" hidden></section>
+      <section class="view" id="view-actions" hidden></section>
+      <section class="view" id="view-log" hidden></section>
+    </main>
+
+    <footer class="footer" id="footer"></footer>
+  </div>
+
+  <div class="modal-back" id="modal" hidden><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" id="modal-body"></div></div>
+  <div class="toast-zone" id="toasts" aria-live="polite"></div>
+  <div class="src-tip" id="src-tip" role="tooltip"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1230 @@
+//! Recommendations and the approval flow. Each recommendation carries the
+//! exact command, impact, risk and whether it can be undone. Nothing runs until
+//! the user clicks "Approve & run"; it then waits `grace_seconds` (Undo
+//! window) and runs. On Windows hosts, admin steps go through UAC, and steps
+//! that need `wsl --shutdown` run from a PowerShell script (in WSL mode they
+//! stop this dashboard, which the script starts again).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::analysis::{Analysis, Extras};
+use crate::cmd;
+use crate::config::Config;
+use crate::ctx::Ctx;
+use crate::platform::Mode;
+use crate::state::State;
+use crate::util::{fmt_bytes, js, ju, now_ms, win_to_wsl, GIB};
+
+/// What an action does when executed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type")]
+pub enum Kind {
+    CompactVhdx {
+        distro: String,
+        path: String,
+        docker: bool,
+    },
+    SparseVhd {
+        distro: String,
+    },
+    DeleteStaleSwap {
+        paths: Vec<String>,
+    },
+    DockerPrune,
+    CleanerAuto,
+    CacheClean {
+        tools: Vec<String>,
+    },
+    WslconfigSet {
+        key: String,
+        value: String,
+    },
+    HiberfilOff,
+    Manual,
+}
+
+/// One recommendation, ready for the Review dialog.
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    pub summary: String,
+    pub est_bytes: Option<u64>,
+    pub est_label: String,
+    pub command: String,
+    pub impact: String,
+    pub risk: &'static str,
+    pub risk_detail: String,
+    pub reversible: bool,
+    pub undo: String,
+    pub needs_admin: bool,
+    pub needs_wsl_shutdown: bool,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+    pub manual: bool,
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Package-manager caches that have a safe "clean" command:
+/// (tool, label in the scan's cache list, command line).
+const CACHE_TOOLS: [(&str, &str, &str); 7] = [
+    ("npm", "npm", "npm cache clean --force"),
+    ("pip", "pip", "pip cache purge"),
+    ("uv", "uv", "uv cache clean"),
+    ("yarn", "yarn", "yarn cache clean"),
+    ("pnpm", "pnpm", "pnpm store prune"),
+    ("go", "go build", "go clean -cache"),
+    ("brew", "Homebrew", "brew cleanup -s"),
+];
+
+/// Estimate label for space returned to C:, e.g. "+4.0 GiB on C: (estimate)".
+fn on_c(bytes: u64, estimate: bool) -> String {
+    let b = fmt_bytes(bytes as f64);
+    if estimate {
+        tr!("+{b} on C: (estimate)", "+{b} di C: (perkiraan)")
+    } else {
+        tr!("+{b} on C:", "+{b} di C:")
+    }
+}
+
+/// Build the list of recommendations that apply right now.
+pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode) -> Vec<Plan> {
+    let mut v = Vec::new();
+    let cleaner_script = cfg.paths.cleaner_script.as_str();
+    let docker_cli = cfg.docker_cli(mode);
+    let current = st.distro_name.clone().unwrap_or_default();
+    // Compact each distro VHDX with enough reclaimable space.
+    for d in an.storage["distros"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let name = d["name"].as_str().unwrap_or("").to_string();
+        if name == "docker-desktop" {
+            continue;
+        }
+        let Some(r) = ju(&d, "/reclaimable_bytes").filter(|r| *r as f64 >= GIB) else {
+            continue;
+        };
+        let path = js(&d, "/vhd_path").unwrap_or("").to_string();
+        v.push(Plan {
+            id: format!("compact-vhdx:{name}"),
+            kind: Kind::CompactVhdx { distro: name.clone(), path: path.clone(), docker: false },
+            title: format!("Compact VHDX {name}"),
+            summary: tr!(
+                "Return the free space inside {name} to drive C:.",
+                "Kembalikan ruang kosong di dalam {name} ke drive C:."
+            ),
+            est_bytes: Some(r),
+            est_label: on_c(r, true),
+            command: format!(
+                "wsl.exe -d {name} -u root -- fstrim -v /\nwsl.exe --shutdown\ndiskpart /s script:\n  select vdisk file=\"{path}\"\n  attach vdisk readonly\n  compact vdisk\n  detach vdisk"
+            ),
+            impact: tr!(
+                "All WSL distros and Docker Desktop stop (including this dashboard, terminal sessions and agents in WSL). Compacting {} can take 10–30 minutes. The dashboard starts again automatically afterwards.",
+                "Semua distro WSL dan Docker Desktop berhenti (termasuk dashboard ini, sesi terminal dan agent di WSL). Compact {} bisa makan 10–30 menit. Dashboard dinyalakan lagi otomatis setelahnya.",
+                fmt_bytes(ju(&d, "/host_bytes").unwrap_or(0) as f64)
+            ),
+            risk: "medium",
+            risk_detail: tr!(
+                "Disk contents are not changed; only empty blocks are returned. Main risk: unsaved work in WSL is lost at shutdown.",
+                "Isi disk tidak diubah; hanya blok kosong dikembalikan. Risiko utama: pekerjaan yang belum disimpan di WSL hilang saat shutdown."
+            ),
+            reversible: false,
+            undo: tr!(
+                "Nothing to undo; the VHDX file only shrinks. It can be cancelled during the countdown before it starts.",
+                "Tidak perlu dibatalkan; file VHDX hanya mengecil. Bisa dibatalkan selama hitung mundur sebelum mulai."
+            ),
+            needs_admin: true,
+            needs_wsl_shutdown: true,
+            available: !path.is_empty(),
+            unavailable_reason: path
+                .is_empty()
+                .then(|| tr!("VHDX path unknown", "path VHDX tidak diketahui")),
+            manual: false,
+        });
+        if d["sparse"] == false && (name == current || mode == Mode::Windows) {
+            v.push(Plan {
+                id: format!("sparse-vhd:{name}"),
+                kind: Kind::SparseVhd { distro: name.clone() },
+                title: tr!("Enable sparse VHD {name}", "Aktifkan sparse VHD {name}"),
+                summary: tr!(
+                    "The VHDX shrinks automatically when files are deleted, with no manual compact.",
+                    "VHDX otomatis mengecil saat file dihapus, tanpa compact manual."
+                ),
+                est_bytes: None,
+                est_label: tr!("prevents regrowth", "mencegah pertumbuhan ulang"),
+                command: format!("wsl.exe --shutdown\nwsl.exe --manage {name} --set-sparse true"),
+                impact: tr!(
+                    "WSL and Docker Desktop stop briefly; the dashboard starts again automatically.",
+                    "WSL dan Docker Desktop berhenti sebentar; dashboard dinyalakan lagi otomatis."
+                ),
+                risk: "high",
+                risk_detail: tr!(
+                    "Microsoft once disabled sparse VHD over possible data corruption; WSL may refuse with an 'unsafe' message. This script does not use --allow-unsafe. Make a backup (wsl --export) first if you want to try.",
+                    "Microsoft pernah menonaktifkan sparse VHD karena potensi korupsi data; WSL bisa menolak dengan pesan 'unsafe'. Skrip ini tidak memakai --allow-unsafe. Buat backup (wsl --export) dulu bila ingin mencoba."
+                ),
+                reversible: true,
+                undo: tr!(
+                    "wsl.exe --manage {name} --set-sparse false (after wsl --shutdown)",
+                    "wsl.exe --manage {name} --set-sparse false (setelah wsl --shutdown)"
+                ),
+                needs_admin: false,
+                needs_wsl_shutdown: true,
+                available: true,
+                unavailable_reason: None,
+                manual: false,
+            });
+        }
+    }
+    // Compact the Docker data disk.
+    let dk = &an.storage["docker"];
+    if let (Some(r), Some(path)) = (
+        ju(dk, "/reclaimable_bytes").filter(|r| *r as f64 >= GIB),
+        js(dk, "/path"),
+    ) {
+        v.push(Plan {
+            id: "compact-vhdx:docker-data".into(),
+            kind: Kind::CompactVhdx { distro: "docker-desktop".into(), path: path.to_string(), docker: true },
+            title: tr!("Compact the Docker data disk", "Compact disk data Docker"),
+            summary: tr!(
+                "Return the free space in docker_data.vhdx to drive C:.",
+                "Kembalikan ruang kosong di docker_data.vhdx ke drive C:."
+            ),
+            est_bytes: Some(r),
+            est_label: on_c(r, true),
+            command: format!(
+                "Stop-Process 'Docker Desktop','com.docker.backend','com.docker.build'\nwsl.exe -d docker-desktop -- fstrim -v /mnt/docker-desktop-disk\nwsl.exe --shutdown\ndiskpart /s script:\n  select vdisk file=\"{path}\"\n  attach vdisk readonly\n  compact vdisk\n  detach vdisk"
+            ),
+            impact: tr!(
+                "Docker Desktop is closed and all WSL distros stop (including this dashboard). Running containers stop too. Docker Desktop is not restarted automatically.",
+                "Docker Desktop ditutup dan semua distro WSL berhenti (termasuk dashboard ini). Container yang berjalan ikut berhenti. Docker Desktop tidak dinyalakan ulang otomatis."
+            ),
+            risk: "medium",
+            risk_detail: tr!(
+                "Image/volume contents are not changed; only empty blocks are returned.",
+                "Isi image/volume tidak diubah; hanya blok kosong dikembalikan."
+            ),
+            reversible: false,
+            undo: tr!(
+                "Nothing to undo; it can be cancelled during the countdown.",
+                "Tidak perlu dibatalkan; bisa dibatalkan selama hitung mundur."
+            ),
+            needs_admin: true,
+            needs_wsl_shutdown: true,
+            available: true,
+            unavailable_reason: None,
+            manual: false,
+        });
+    }
+    // Stale swap files
+    let stale: Vec<(String, u64)> = an.storage["swap_files"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|s| s["in_use"] == false)
+                .filter_map(|s| Some((s["path"].as_str()?.to_string(), ju(s, "/bytes")?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !stale.is_empty() {
+        let total: u64 = stale.iter().map(|(_, b)| b).sum();
+        v.push(Plan {
+            id: "delete-stale-swap".into(),
+            kind: Kind::DeleteStaleSwap { paths: stale.iter().map(|(p, _)| p.clone()).collect() },
+            title: tr!("Delete old swap.vhdx", "Hapus swap.vhdx lama"),
+            summary: tr!(
+                "{} swap files from earlier WSL sessions, not in use.",
+                "{} file swap dari sesi WSL sebelumnya, tidak sedang dipakai.",
+                stale.len()
+            ),
+            est_bytes: Some(total),
+            est_label: on_c(total, false),
+            command: stale.iter().map(|(p, _)| format!("rm {}", win_to_wsl(p))).collect::<Vec<_>>().join("\n"),
+            impact: tr!(
+                "None; WSL creates a new swap file at start. The lock state is checked again just before deleting.",
+                "Tidak ada; WSL membuat swap baru saat mulai. Status kunci dicek ulang sesaat sebelum menghapus."
+            ),
+            risk: "low",
+            risk_detail: tr!(
+                "Files in use are skipped.",
+                "File yang sedang dipakai dilewati."
+            ),
+            reversible: false,
+            undo: tr!(
+                "Cannot be restored once deleted (it skips the Recycle Bin), but it is not needed.",
+                "Tidak bisa dikembalikan setelah dihapus (tidak lewat Recycle Bin), tetapi tidak dibutuhkan."
+            ),
+            needs_admin: false,
+            needs_wsl_shutdown: false,
+            available: true,
+            unavailable_reason: None,
+            manual: false,
+        });
+    }
+    // Docker prune
+    let docker_running = st.host_fast.data["docker_running"] == true;
+    let docker_rec = st.docker_df.data["reclaimable"]
+        .as_u64()
+        .filter(|_| st.docker_df.ok);
+    if docker_running || docker_rec.is_some() {
+        let est = st.docker_df.data["rows"].as_array().map(|rows| {
+            rows.iter()
+                .filter(|r| r["type"] == "Containers" || r["type"] == "Build Cache")
+                .filter_map(|r| ju(r, "/reclaimable"))
+                .sum::<u64>()
+        });
+        v.push(Plan {
+            id: "docker-prune".into(),
+            kind: Kind::DockerPrune,
+            title: "Docker system prune".into(),
+            summary: tr!(
+                "Remove stopped containers, unused networks, dangling images and build cache.",
+                "Hapus container berhenti, network tak terpakai, image dangling dan build cache."
+            ),
+            est_bytes: est,
+            est_label: est
+                .map(|e| {
+                    tr!(
+                        "+{} inside the Docker disk",
+                        "+{} di dalam disk Docker",
+                        fmt_bytes(e as f64)
+                    )
+                })
+                .unwrap_or_else(|| tr!("run docker df first", "jalankan docker df dulu")),
+            command: format!("{docker_cli} system prune -f"),
+            impact: if mode.windows_host() {
+                tr!(
+                    "Space returns inside docker_data.vhdx; to free C: as well, compact the Docker disk afterwards. Volumes and tagged images are not touched.",
+                    "Ruang kembali di dalam docker_data.vhdx; agar C: ikut lega, compact disk Docker setelahnya. Volume dan image bertag tidak disentuh."
+                )
+            } else {
+                tr!(
+                    "Frees space in Docker's data folder or disk image. Volumes and tagged images are not touched.",
+                    "Membebaskan ruang di folder data atau disk image Docker. Volume dan image bertag tidak disentuh."
+                )
+            },
+            risk: "medium",
+            risk_detail: tr!(
+                "Stopped containers are removed along with the changes inside them.",
+                "Container yang berhenti ikut terhapus beserta perubahan di dalamnya."
+            ),
+            reversible: false,
+            undo: tr!(
+                "Cannot be undone once it runs; images can be pulled or built again.",
+                "Tidak bisa dibatalkan setelah berjalan; image bisa di-pull/build ulang."
+            ),
+            needs_admin: false,
+            needs_wsl_shutdown: false,
+            available: docker_running,
+            unavailable_reason: (!docker_running).then(|| {
+                tr!(
+                    "Docker is not running (the dashboard does not start it)",
+                    "Docker tidak berjalan (dashboard tidak menyalakannya)"
+                )
+            }),
+            manual: false,
+        });
+    }
+    // Package-manager caches (inside WSL, Linux, macOS), sized by the folder scan.
+    if mode != Mode::Windows {
+        let caches = st.scan_unix.data["caches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut tools = Vec::new();
+        let mut lines = Vec::new();
+        let mut est = 0u64;
+        for (tool, label, line) in CACHE_TOOLS {
+            let bytes = caches
+                .iter()
+                .find(|c| c["label"] == label)
+                .and_then(|c| ju(c, "/bytes"))
+                .unwrap_or(0);
+            if bytes as f64 >= 0.25 * GIB {
+                tools.push(tool.to_string());
+                lines.push(line.to_string());
+                est += bytes;
+            }
+        }
+        if est as f64 >= GIB {
+            v.push(Plan {
+                id: "cache-clean".into(),
+                kind: Kind::CacheClean { tools },
+                title: tr!("Clean package-manager caches", "Bersihkan cache package manager"),
+                summary: tr!(
+                    "Download caches that package managers rebuild on demand.",
+                    "Cache unduhan yang dibuat ulang package manager saat dibutuhkan."
+                ),
+                est_bytes: Some(est),
+                est_label: tr!(
+                    "+{} (from the last folder scan)",
+                    "+{} (dari scan folder terakhir)",
+                    fmt_bytes(est as f64)
+                ),
+                command: lines.join("\n"),
+                impact: tr!(
+                    "The next install of each package downloads it again. Projects and installed packages are not touched.",
+                    "Instalasi berikutnya mengunduh paketnya lagi. Proyek dan paket yang terpasang tidak disentuh."
+                ),
+                risk: "low",
+                risk_detail: tr!(
+                    "Tools that are not installed are skipped.",
+                    "Tool yang tidak terpasang dilewati."
+                ),
+                reversible: false,
+                undo: tr!(
+                    "Not needed; caches refill on the next install.",
+                    "Tidak perlu; cache terisi lagi saat instalasi berikutnya."
+                ),
+                needs_admin: false,
+                needs_wsl_shutdown: false,
+                available: true,
+                unavailable_reason: None,
+                manual: false,
+            });
+        }
+    }
+    if !mode.windows_host() {
+        v.sort_by_key(|p| std::cmp::Reverse(p.est_bytes.unwrap_or(0)));
+        return v;
+    }
+    // Cleanup script auto rules (optional, Windows hosts)
+    let cleaner_est = ju(&st.cleaner.data, "/auto_bytes");
+    if !cleaner_script.is_empty() {
+        v.push(Plan {
+        id: "cleaner-auto".into(),
+        kind: Kind::CleanerAuto,
+        title: tr!("Storage Cleaner: auto rules", "Storage Cleaner: aturan auto"),
+        summary: tr!(
+            "Old temp files, browser/app caches, Windows & WSL package caches, crash dumps, Downloads > 30 days (to the Recycle Bin).",
+            "Temp lama, cache browser/app, cache paket Windows & WSL, crash dump, Downloads > 30 hari (ke Recycle Bin)."
+        ),
+        est_bytes: cleaner_est,
+        est_label: cleaner_est
+            .map(|e| tr!("+{} (cleaner report)", "+{} (laporan cleaner)", fmt_bytes(e as f64)))
+            .unwrap_or_else(|| tr!("run the cleaner report first", "jalankan laporan cleaner dulu")),
+        command: format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {} -Action Clean", ps_quote(cleaner_script)),
+        impact: tr!(
+            "Caches are rebuilt when used. Deleted WSL caches free space inside the VHDX, not directly on C:.",
+            "Cache dibuat ulang saat dipakai. Cache WSL yang dihapus membebaskan ruang di dalam VHDX, bukan langsung di C:."
+        ),
+        risk: "low",
+        risk_detail: tr!(
+            "Approve rules (stale-deps, crossdevice-old, recycle-bin) do not run. Open browsers/apps are skipped.",
+            "Aturan approve (stale-deps, crossdevice-old, recycle-bin) tidak dijalankan. Browser/app yang terbuka dilewati."
+        ),
+        reversible: false,
+        undo: tr!(
+            "Old Downloads can be restored from the Recycle Bin; caches need no restore.",
+            "Downloads lama bisa dipulihkan dari Recycle Bin; cache tidak perlu dipulihkan."
+        ),
+        needs_admin: false,
+        needs_wsl_shutdown: false,
+        available: true,
+        unavailable_reason: None,
+        manual: false,
+    });
+    }
+    // .wslconfig: autoMemoryReclaim
+    let parsed = &an.memory["wslconfig"]["parsed"];
+    if parsed.get("autoMemoryReclaim").is_none() {
+        let held = ju(&an.memory, "/derived/vm_cache_held").unwrap_or(0);
+        v.push(Plan {
+            id: "wslconfig-autoreclaim".into(),
+            kind: Kind::WslconfigSet { key: "autoMemoryReclaim".into(), value: "dropCache".into() },
+            title: tr!(
+                "Set autoMemoryReclaim=dropCache",
+                "Atur autoMemoryReclaim=dropCache"
+            ),
+            summary: tr!(
+                "WSL returns cache to Windows when the VM is idle.",
+                "WSL mengembalikan cache ke Windows saat VM menganggur."
+            ),
+            est_bytes: Some(held),
+            est_label: tr!(
+                "±{} RAM back to Windows",
+                "±{} RAM kembali ke Windows",
+                fmt_bytes(held as f64)
+            ),
+            command: tr!(
+                "[wsl2]\nautoMemoryReclaim=dropCache    # added to %USERPROFILE%\\.wslconfig",
+                "[wsl2]\nautoMemoryReclaim=dropCache    # ditambahkan ke %USERPROFILE%\\.wslconfig"
+            ),
+            impact: tr!(
+                "Takes effect after the next WSL restart (not forced now). Linux file cache is dropped when idle; the first file access afterwards is a little slower.",
+                "Berlaku setelah WSL restart berikutnya (tidak dipaksa sekarang). Cache file Linux dibuang saat idle; akses file pertama setelahnya sedikit lebih lambat."
+            ),
+            risk: "low",
+            risk_detail: tr!(
+                "Changes only one config line; a backup is made first.",
+                "Hanya mengubah satu baris konfigurasi; backup dibuat dulu."
+            ),
+            reversible: true,
+            undo: tr!(
+                "Undo restores .wslconfig from the backup.",
+                "Undo memulihkan .wslconfig dari backup."
+            ),
+            needs_admin: false,
+            needs_wsl_shutdown: false,
+            available: true,
+            unavailable_reason: None,
+            manual: false,
+        });
+    }
+    // .wslconfig: memory cap from history p95
+    if parsed.get("memory").is_none() {
+        let limit = ju(&an.memory, "/wsl_total_effective").unwrap_or(0);
+        match ex.wsl_used_p95 {
+            Some(p95) if ex.history_hours >= 24.0 && limit > 0 && p95 < limit as f64 * 0.7 => {
+                let cap = ((p95 * 1.3) / GIB).ceil().max(4.0) as u64;
+                v.push(Plan {
+                    id: "wslconfig-memory".into(),
+                    kind: Kind::WslconfigSet { key: "memory".into(), value: format!("{cap}GB") },
+                    title: tr!("Limit WSL memory to {cap} GB", "Batasi memory WSL ke {cap} GB"),
+                    summary: tr!(
+                        "P95 real usage {} of an effective limit of {}.",
+                        "P95 pemakaian nyata {} dari batas efektif {}.",
+                        fmt_bytes(p95),
+                        fmt_bytes(limit as f64)
+                    ),
+                    est_bytes: Some(limit.saturating_sub(cap * GIB as u64)),
+                    est_label: tr!(
+                        "limit drops {}",
+                        "batas turun {}",
+                        fmt_bytes(limit.saturating_sub(cap * GIB as u64) as f64)
+                    ),
+                    command: tr!(
+                        "[wsl2]\nmemory={cap}GB    # added to %USERPROFILE%\\.wslconfig",
+                        "[wsl2]\nmemory={cap}GB    # ditambahkan ke %USERPROFILE%\\.wslconfig"
+                    ),
+                    impact: tr!(
+                        "Takes effect after a WSL restart. Heavy loads (large builds, Docker) can hit OOM if they exceed the limit.",
+                        "Berlaku setelah WSL restart. Beban berat (build besar, Docker) bisa kena OOM bila melebihi batas."
+                    ),
+                    risk: "medium",
+                    risk_detail: tr!(
+                        "Limit = P95 × 1.3, rounded up, at least 4 GB.",
+                        "Batas = P95 × 1,3, dibulatkan ke atas, minimal 4 GB."
+                    ),
+                    reversible: true,
+                    undo: tr!(
+                        "Undo restores .wslconfig from the backup.",
+                        "Undo memulihkan .wslconfig dari backup."
+                    ),
+                    needs_admin: false,
+                    needs_wsl_shutdown: false,
+                    available: true,
+                    unavailable_reason: None,
+                    manual: false,
+                });
+            }
+            _ => {}
+        }
+    }
+    // hiberfil
+    let hiber = an.storage["system_files"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["name"] == "hiberfil.sys"))
+        .and_then(|s| ju(s, "/bytes"))
+        .unwrap_or(0);
+    if hiber > 0 {
+        v.push(Plan {
+            id: "hiberfil-off".into(),
+            kind: Kind::HiberfilOff,
+            title: tr!("Turn off hiberfil.sys", "Matikan hiberfil.sys"),
+            summary: tr!(
+                "Hibernate and Fast Startup are turned off.",
+                "Hibernate dan Fast Startup dimatikan."
+            ),
+            est_bytes: Some(hiber),
+            est_label: on_c(hiber, false),
+            command: "powercfg /h off".into(),
+            impact: tr!(
+                "Hibernate and Fast Startup are unavailable; a cold boot takes a little longer.",
+                "Hibernate dan Fast Startup tidak tersedia; boot dingin sedikit lebih lama."
+            ),
+            risk: "low",
+            risk_detail: tr!("Needs admin (UAC).", "Butuh admin (UAC)."),
+            reversible: true,
+            undo: "powercfg /h on (admin)".into(),
+            needs_admin: true,
+            needs_wsl_shutdown: false,
+            available: true,
+            unavailable_reason: None,
+            manual: false,
+        });
+    }
+    // pagefile (manual only)
+    let pf = ju(&an.memory, "/host/pagefile_bytes").unwrap_or(0);
+    let pf_used = ju(&an.memory, "/host/pagefile_used").unwrap_or(0);
+    if pf as f64 >= 8.0 * GIB && (pf_used as f64) < pf as f64 * 0.1 {
+        v.push(Plan {
+            id: "pagefile-manual".into(),
+            kind: Kind::Manual,
+            title: tr!("Review the pagefile.sys size", "Tinjau ukuran pagefile.sys"),
+            summary: tr!(
+                "pagefile.sys is {} but only {} is used.",
+                "pagefile.sys {} tetapi terpakai {}.",
+                fmt_bytes(pf as f64),
+                fmt_bytes(pf_used as f64)
+            ),
+            est_bytes: None,
+            est_label: "manual".into(),
+            command: "SystemPropertiesPerformance.exe → Advanced → Virtual memory → Change".into(),
+            impact: tr!(
+                "Needs admin and a Windows restart. A small pagefile can make apps fail when memory commit is high.",
+                "Butuh admin dan restart Windows. Pagefile kecil bisa membuat aplikasi gagal saat commit memory tinggi."
+            ),
+            risk: "medium",
+            risk_detail: tr!(
+                "Commit is now {} of a {} limit.",
+                "Commit saat ini {} dari batas {}.",
+                fmt_bytes(ju(&an.memory, "/host/commit_used").unwrap_or(0) as f64),
+                fmt_bytes(ju(&an.memory, "/host/commit_limit").unwrap_or(0) as f64)
+            ),
+            reversible: true,
+            undo: tr!(
+                "Set it back to 'System managed size'.",
+                "Atur kembali ke 'System managed size'."
+            ),
+            needs_admin: true,
+            needs_wsl_shutdown: false,
+            available: false,
+            unavailable_reason: Some(tr!(
+                "manual step; the dashboard does not change the pagefile",
+                "langkah manual; dashboard tidak mengubah pagefile"
+            )),
+            manual: true,
+        });
+    }
+    v.sort_by(|a, b| {
+        b.est_bytes
+            .unwrap_or(0)
+            .cmp(&a.est_bytes.unwrap_or(0))
+            .then(a.manual.cmp(&b.manual))
+    });
+    v
+}
+
+/// Queue an approved action; returns the run id.
+pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
+    if !plan.available || plan.manual {
+        return Err(plan
+            .unavailable_reason
+            .clone()
+            .unwrap_or_else(|| tr!("action not available", "tindakan tidak tersedia")));
+    }
+    let at = now_ms() + ctx.cfg.actions.grace_seconds * 1000;
+    let id = ctx
+        .db
+        .create_run(&plan.id, &plan.title, at, &plan.command, plan.est_bytes)?;
+    ctx.db.event(
+        "info",
+        "action",
+        &tr!("Approved: {}", "Disetujui: {}", plan.title),
+        &tr!(
+            "starts in {} seconds; Undo cancels",
+            "mulai dalam {} detik; Undo membatalkan",
+            ctx.cfg.actions.grace_seconds
+        ),
+    );
+    Ok(id)
+}
+
+/// Undo: cancel a pending run, or restore the backup of a finished reversible run.
+pub fn undo(ctx: &Ctx, run_id: i64) -> Result<String, String> {
+    if ctx.db.cancel_pending(run_id) {
+        ctx.db.event(
+            "info",
+            "action",
+            &tr!("Cancelled before it ran", "Dibatalkan sebelum berjalan"),
+            &format!("run #{run_id}"),
+        );
+        return Ok(tr!("cancelled", "dibatalkan"));
+    }
+    let (action_id, status, backup) = ctx
+        .db
+        .run(run_id)
+        .ok_or_else(|| tr!("run not found", "run tidak ditemukan"))?;
+    if status == "done" && action_id.starts_with("wslconfig-") {
+        let backup = backup.ok_or_else(|| tr!("no backup", "tidak ada backup"))?;
+        let target = wslconfig_wsl_path(ctx).ok_or_else(wslconfig_unknown)?;
+        if backup == "<none>" {
+            std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::copy(&backup, &target).map_err(|e| e.to_string())?;
+        }
+        ctx.db.update_run(
+            run_id,
+            "reverted",
+            Some(&tr!("restored from backup", "dipulihkan dari backup")),
+            None,
+        )?;
+        ctx.db.event(
+            "info",
+            "action",
+            &tr!("Undo: .wslconfig restored", "Undo: .wslconfig dipulihkan"),
+            &backup,
+        );
+        return Ok(tr!("restored", "dipulihkan"));
+    }
+    Err(tr!(
+        "a run with status '{status}' cannot be undone",
+        "run berstatus '{status}' tidak bisa dibatalkan"
+    ))
+}
+
+fn wslconfig_unknown() -> String {
+    tr!(".wslconfig path unknown", "path .wslconfig tidak diketahui")
+}
+
+fn wslconfig_wsl_path(ctx: &Ctx) -> Option<String> {
+    let st = ctx.state.read().ok()?;
+    js(&st.host_storage.data, "/wslconfig/path").map(|p| host_path(ctx, p))
+}
+
+/// A Windows path as this process can open it: `/mnt/c/...` in WSL, unchanged on Windows.
+fn host_path(ctx: &Ctx, win: &str) -> String {
+    if ctx.mode == Mode::Wsl {
+        win_to_wsl(win)
+    } else {
+        win.to_string()
+    }
+}
+
+/// Windows folder for approved scripts: configured, else `%LOCALAPPDATA%\mcc\actions`.
+fn actions_dir(ctx: &Ctx) -> String {
+    if !ctx.cfg.paths.windows_actions_dir.is_empty() {
+        return ctx.cfg.paths.windows_actions_dir.clone();
+    }
+    let local = ctx
+        .state
+        .read()
+        .ok()
+        .and_then(|s| js(&s.host_storage.data, "/paths/local_appdata").map(String::from))
+        .or_else(|| std::env::var("LOCALAPPDATA").ok())
+        .unwrap_or_else(|| r"C:\ProgramData".into());
+    format!(r"{local}\mcc\actions")
+}
+
+fn backups_dir(ctx: &Ctx) -> PathBuf {
+    ctx.cfg
+        .db_path()
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// Executor loop: run due actions and finish external (Windows) ones.
+pub fn executor(
+    ctx: std::sync::Arc<Ctx>,
+    analysis: impl Fn(&Ctx) -> (Analysis, Extras) + Send + 'static,
+) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        for (id, action_id, status) in ctx.db.due_runs(now_ms()) {
+            if status == "external" {
+                check_external(&ctx, id);
+                continue;
+            }
+            let (an, ex) = analysis(&ctx);
+            let plan = {
+                let st = match ctx.state.read() {
+                    Ok(s) => s.clone(),
+                    Err(_) => continue,
+                };
+                catalog(&st, &an, &ex, &ctx.cfg, ctx.mode)
+                    .into_iter()
+                    .find(|p| p.id == action_id)
+            };
+            let Some(plan) = plan.filter(|p| p.available) else {
+                let _ = ctx.db.update_run(
+                    id,
+                    "failed",
+                    Some(&tr!(
+                        "the recommendation no longer applied when it was due to run",
+                        "rekomendasi tidak lagi berlaku saat akan dijalankan"
+                    )),
+                    None,
+                );
+                ctx.db.event(
+                    "watch",
+                    "action",
+                    &tr!("Action skipped", "Tindakan dilewati"),
+                    &action_id,
+                );
+                continue;
+            };
+            let _ = ctx.db.update_run(id, "running", None, None);
+            ctx.db.event(
+                "info",
+                "action",
+                &tr!("Running: {}", "Berjalan: {}", plan.title),
+                &plan.command,
+            );
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let res = execute(&ctx2, id, &plan);
+                match res {
+                    Ok(Outcome::Done(msg, backup)) => {
+                        let _ = ctx2
+                            .db
+                            .update_run(id, "done", Some(&msg), backup.as_deref());
+                        ctx2.db.event(
+                            "info",
+                            "action",
+                            &tr!("Done: {}", "Selesai: {}", plan.title),
+                            &msg,
+                        );
+                    }
+                    Ok(Outcome::External(msg)) => {
+                        let _ = ctx2.db.update_run(id, "external", Some(&msg), None);
+                        ctx2.db.event(
+                            "info",
+                            "action",
+                            &tr!(
+                                "Handed to Windows: {}",
+                                "Diserahkan ke Windows: {}",
+                                plan.title
+                            ),
+                            &msg,
+                        );
+                    }
+                    Err(e) => {
+                        let _ = ctx2.db.update_run(id, "failed", Some(&e), None);
+                        ctx2.db.event(
+                            "critical",
+                            "action",
+                            &tr!("Failed: {}", "Gagal: {}", plan.title),
+                            &e,
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+enum Outcome {
+    Done(String, Option<String>),
+    External(String),
+}
+
+fn execute(ctx: &Ctx, run_id: i64, plan: &Plan) -> Result<Outcome, String> {
+    match &plan.kind {
+        Kind::DeleteStaleSwap { paths } => {
+            let fresh = ctx.host.call("slow", json!({}), Duration::from_secs(30))?;
+            let mut freed = 0u64;
+            let mut notes = Vec::new();
+            for p in paths {
+                let row = fresh["swap_files"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|s| s["path"] == p.as_str()).cloned());
+                match row {
+                    Some(r) if r["in_use"] == false => {
+                        let wp = host_path(ctx, p);
+                        match std::fs::remove_file(&wp) {
+                            Ok(_) => {
+                                freed += ju(&r, "/bytes").unwrap_or(0);
+                                let _ = std::fs::remove_dir(
+                                    std::path::Path::new(&wp)
+                                        .parent()
+                                        .unwrap_or(std::path::Path::new("/nonexistent")),
+                                );
+                                notes.push(tr!("deleted {p}", "dihapus {p}"));
+                            }
+                            Err(e) => notes.push(tr!("failed {p}: {e}", "gagal {p}: {e}")),
+                        }
+                    }
+                    Some(_) => {
+                        notes.push(tr!("skipped (in use) {p}", "dilewati (sedang dipakai) {p}"))
+                    }
+                    None => notes.push(tr!("already gone {p}", "sudah tidak ada {p}")),
+                }
+            }
+            Ok(Outcome::Done(
+                tr!(
+                    "{} freed. {}",
+                    "{} dibebaskan. {}",
+                    fmt_bytes(freed as f64),
+                    notes.join("; ")
+                ),
+                None,
+            ))
+        }
+        Kind::DockerPrune => {
+            let out = cmd::run(
+                &ctx.cfg.docker_cli(ctx.mode),
+                &["system", "prune", "-f"],
+                Duration::from_secs(1800),
+            )?;
+            Ok(Outcome::Done(tail(&cmd::decode(&out), 600), None))
+        }
+        Kind::CacheClean { tools } => {
+            let mut notes = Vec::new();
+            for (tool, _, line) in CACHE_TOOLS
+                .iter()
+                .filter(|(t, ..)| tools.iter().any(|x| x == t))
+            {
+                let mut parts = line.split_whitespace();
+                let prog = parts.next().unwrap_or(tool);
+                let args: Vec<&str> = parts.collect();
+                match cmd::run(prog, &args, Duration::from_secs(900)) {
+                    Ok(_) => notes.push(format!("{tool}: ok")),
+                    Err(e) if e.contains("No such file") || e.contains("not found") => {
+                        notes.push(tr!(
+                            "{tool}: not installed, skipped",
+                            "{tool}: tidak terpasang, dilewati"
+                        ))
+                    }
+                    Err(e) => notes.push(format!("{tool}: {}", tail(&e, 160))),
+                }
+            }
+            Ok(Outcome::Done(notes.join("; "), None))
+        }
+        Kind::CleanerAuto => {
+            let out = cmd::run(
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &ctx.cfg.paths.cleaner_script,
+                    "-Action",
+                    "Clean",
+                ],
+                Duration::from_secs(3600),
+            )?;
+            Ok(Outcome::Done(
+                tail(&cmd::decode(&out).replace('\r', ""), 1200),
+                None,
+            ))
+        }
+        Kind::WslconfigSet { key, value } => {
+            let path = wslconfig_wsl_path(ctx).ok_or_else(wslconfig_unknown)?;
+            let old = std::fs::read_to_string(&path).ok();
+            let dir = backups_dir(ctx);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let backup = match &old {
+                Some(text) => {
+                    let b = dir.join(format!("wslconfig-{}.bak", now_ms()));
+                    std::fs::write(&b, text).map_err(|e| e.to_string())?;
+                    b.display().to_string()
+                }
+                None => "<none>".to_string(),
+            };
+            let new = set_ini_key(old.as_deref().unwrap_or(""), "wsl2", key, value);
+            std::fs::write(&path, new).map_err(|e| e.to_string())?;
+            Ok(Outcome::Done(
+                tr!(
+                    "{key}={value} written to {path}; takes effect after a WSL restart. Backup: {backup}",
+                    "{key}={value} ditulis ke {path}; berlaku setelah WSL restart. Backup: {backup}"
+                ),
+                Some(backup),
+            ))
+        }
+        Kind::CompactVhdx {
+            distro,
+            path,
+            docker,
+        } => {
+            let script = compact_script(ctx, run_id, distro, path, *docker);
+            launch_script(ctx, run_id, &script, true)
+        }
+        Kind::SparseVhd { distro } => {
+            let body = format!(
+                "wsl.exe --shutdown\nStart-Sleep -Seconds 8\n$out = (wsl.exe --manage {d} --set-sparse true 2>&1 | Out-String) -replace \"`0\",''\n$ok = $LASTEXITCODE -eq 0\n",
+                d = ps_quote(distro)
+            );
+            let script = wrap_script(ctx, run_id, &body, "$ok", "$out");
+            launch_script(ctx, run_id, &script, false)
+        }
+        Kind::HiberfilOff => {
+            let body = "$out = (powercfg /h off 2>&1 | Out-String)\n$ok = $LASTEXITCODE -eq 0\n";
+            let script =
+                wrap_script(ctx, run_id, body, "$ok", "$out").replace(&restart_line(ctx), "");
+            launch_script(ctx, run_id, &script, true)
+        }
+        Kind::Manual => Err(tr!("manual step", "langkah manual")),
+    }
+}
+
+/// The exact Windows script an action would run (run id shown as 0), for Review.
+pub fn preview_script(ctx: &Ctx, plan: &Plan) -> Option<String> {
+    match &plan.kind {
+        Kind::CompactVhdx { distro, path, docker } => Some(compact_script(ctx, 0, distro, path, *docker)),
+        Kind::SparseVhd { distro } => Some(wrap_script(
+            ctx,
+            0,
+            &format!("wsl.exe --shutdown\nStart-Sleep -Seconds 8\n$out = (wsl.exe --manage {} --set-sparse true 2>&1 | Out-String)\n$ok = $LASTEXITCODE -eq 0\n", ps_quote(distro)),
+            "$ok",
+            "$out",
+        )),
+        Kind::HiberfilOff => Some(tr!(
+            "powercfg /h off   # runs through UAC (admin)",
+            "powercfg /h off   # dijalankan lewat UAC (admin)"
+        )),
+        _ => None,
+    }
+}
+
+/// WSL only: PowerShell line that starts this dashboard again after `wsl --shutdown`.
+fn restart_line(ctx: &Ctx) -> String {
+    if ctx.mode != Mode::Wsl {
+        return String::new();
+    }
+    let distro = ctx
+        .state
+        .read()
+        .ok()
+        .and_then(|s| s.distro_name.clone())
+        .unwrap_or_else(|| "Ubuntu".into());
+    let launcher = match &ctx.cfg.home {
+        Some(h) if h.join("mcc").exists() => h.join("mcc").display().to_string(),
+        _ => std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "mcc".into()),
+    };
+    format!(
+        "Start-Process -WindowStyle Hidden -FilePath wsl.exe -ArgumentList @('-d', {}, '--exec', {}, 'serve')\n",
+        ps_quote(&distro),
+        ps_quote(&launcher)
+    )
+}
+
+fn wrap_script(ctx: &Ctx, run_id: i64, body: &str, ok_expr: &str, msg_expr: &str) -> String {
+    let dir = &actions_dir(ctx);
+    let log = format!(r"{dir}\run-{run_id}.log");
+    let done = format!(r"{dir}\run-{run_id}.done");
+    format!(
+        "# Machine Command Center run #{run_id} (approved in the dashboard)\n$ErrorActionPreference = 'Continue'\nStart-Transcript -Path {log} -Append | Out-Null\n{body}\n@{{ ok = [bool]({ok}); message = [string]({msg}); finished = (Get-Date).ToString('o') }} | ConvertTo-Json | Set-Content -Path {done} -Encoding UTF8\nStop-Transcript | Out-Null\n{restart}",
+        log = ps_quote(&log),
+        done = ps_quote(&done),
+        ok = ok_expr,
+        msg = msg_expr,
+        restart = restart_line(ctx)
+    )
+}
+
+fn compact_script(ctx: &Ctx, run_id: i64, distro: &str, path: &str, docker: bool) -> String {
+    let dir = &actions_dir(ctx);
+    let dp = format!(r"{dir}\run-{run_id}-diskpart.txt");
+    let trim = if docker {
+        "wsl.exe -d docker-desktop -- fstrim -v /mnt/docker-desktop-disk\nGet-Process 'Docker Desktop','com.docker.backend','com.docker.build' -ErrorAction SilentlyContinue | Stop-Process -Force".to_string()
+    } else {
+        format!("wsl.exe -d {} -u root -- fstrim -v /", ps_quote(distro))
+    };
+    let body = format!(
+        "$vhd = {vhd}\n$before = (Get-Item -LiteralPath $vhd).Length\n{trim}\nwsl.exe --shutdown\nStart-Sleep -Seconds 10\n\"select vdisk file=`\"$vhd`\"`r`nattach vdisk readonly`r`ncompact vdisk`r`ndetach vdisk`r`n\" | Set-Content -Path {dp} -Encoding ASCII\ndiskpart /s {dp}\n$code = $LASTEXITCODE\nRemove-Item -LiteralPath {dp} -Force\n$after = (Get-Item -LiteralPath $vhd).Length\n$ok = $code -eq 0\n$out = \"VHDX $([math]::Round($before/1GB,1)) GB -> $([math]::Round($after/1GB,1)) GB (diskpart exit $code)\"\n",
+        vhd = ps_quote(path),
+        trim = trim,
+        dp = ps_quote(&dp)
+    );
+    wrap_script(ctx, run_id, &body, "$ok", "$out")
+}
+
+fn launch_script(ctx: &Ctx, run_id: i64, script: &str, elevated: bool) -> Result<Outcome, String> {
+    let dir_win = actions_dir(ctx);
+    let dir_wsl = host_path(ctx, &dir_win);
+    std::fs::create_dir_all(&dir_wsl).map_err(|e| format!("{dir_wsl}: {e}"))?;
+    let name = format!("run-{run_id}.ps1");
+    // UTF-8 with BOM so PowerShell 5.1 reads non-ASCII paths correctly.
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(script.replace('\n', "\r\n").as_bytes());
+    std::fs::write(std::path::Path::new(&dir_wsl).join(&name), bytes).map_err(|e| e.to_string())?;
+    let win_path = format!(r"{dir_win}\{name}");
+    let r = ctx.host.call(
+        "run_script",
+        json!({"script": win_path, "elevated": elevated}),
+        Duration::from_secs(120),
+    )?;
+    if r["launched"] == true {
+        Ok(Outcome::External(tr!(
+            "script {win_path} is running on Windows{}",
+            "skrip {win_path} berjalan di Windows{}",
+            if elevated { " (admin)" } else { "" }
+        )))
+    } else if r["cancelled"] == true {
+        Err(tr!(
+            "UAC declined; nothing was run",
+            "UAC ditolak; tidak ada yang dijalankan"
+        ))
+    } else {
+        Err(tr!(
+            "failed to run the script: {r}",
+            "gagal menjalankan skrip: {r}"
+        ))
+    }
+}
+
+fn check_external(ctx: &Ctx, run_id: i64) {
+    let done = std::path::Path::new(&host_path(ctx, &actions_dir(ctx)))
+        .join(format!("run-{run_id}.done"))
+        .display()
+        .to_string();
+    let Ok(raw) = std::fs::read(&done) else {
+        return;
+    };
+    let text =
+        String::from_utf8_lossy(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw)).to_string();
+    let v: Value = serde_json::from_str(&text).unwrap_or(json!({"ok": false, "message": text}));
+    let ok = v["ok"] == true;
+    let msg = v["message"].as_str().unwrap_or("").trim().to_string();
+    let _ = ctx
+        .db
+        .update_run(run_id, if ok { "done" } else { "failed" }, Some(&msg), None);
+    ctx.db.event(
+        if ok { "info" } else { "critical" },
+        "action",
+        &if ok {
+            tr!("Windows script finished", "Skrip Windows selesai")
+        } else {
+            tr!("Windows script failed", "Skrip Windows gagal")
+        },
+        &msg,
+    );
+    let _ = std::fs::rename(&done, format!("{done}.read"));
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let chars: Vec<char> = s.trim().chars().collect();
+    if chars.len() <= n {
+        chars.into_iter().collect()
+    } else {
+        format!("…{}", chars[chars.len() - n..].iter().collect::<String>())
+    }
+}
+
+/// Set `key=value` inside `[section]`, replacing an existing key or adding it.
+pub fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut found_section = false;
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            if in_section && !done {
+                out.push(format!("{key}={value}"));
+                done = true;
+            }
+            in_section = t[1..t.len() - 1].trim().eq_ignore_ascii_case(section);
+            found_section |= in_section;
+        } else if in_section && !done {
+            if let Some((k, _)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case(key) {
+                    out.push(format!("{key}={value}"));
+                    done = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if !done {
+        if !found_section {
+            if !out.is_empty() && !out.last().is_some_and(|l| l.trim().is_empty()) {
+                out.push(String::new());
+            }
+            out.push(format!("[{section}]"));
+        }
+        out.push(format!("{key}={value}"));
+    }
+    out.join("\r\n") + "\r\n"
+}
+
+/// Total bytes that available plans return to C: (labels made by `on_c`).
+pub fn total_estimate(plans: &[Plan]) -> u64 {
+    plans
+        .iter()
+        .filter(|p| {
+            p.available && (p.est_label.contains(" on C:") || p.est_label.contains(" di C:"))
+        })
+        .filter_map(|p| p.est_bytes)
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ini_add_to_existing_section() {
+        let out = set_ini_key(
+            "[wsl2]\nmaxCrashDumpCount=1\n",
+            "wsl2",
+            "autoMemoryReclaim",
+            "dropCache",
+        );
+        assert_eq!(
+            out,
+            "[wsl2]\r\nmaxCrashDumpCount=1\r\nautoMemoryReclaim=dropCache\r\n"
+        );
+    }
+
+    #[test]
+    fn ini_replace_and_new_section() {
+        let out = set_ini_key(
+            "[wsl2]\nmemory=4GB\n[experimental]\nx=1\n",
+            "wsl2",
+            "memory",
+            "8GB",
+        );
+        assert!(out.contains("memory=8GB") && !out.contains("memory=4GB"));
+        assert!(out.find("memory=8GB").unwrap() < out.find("[experimental]").unwrap());
+        let out = set_ini_key("", "wsl2", "memory", "8GB");
+        assert_eq!(out, "[wsl2]\r\nmemory=8GB\r\n");
+    }
+
+    fn sample_plans() -> Vec<Plan> {
+        use crate::analysis::analyze;
+        use crate::state::Module;
+        let st = State {
+            host_storage: Module::ok(
+                json!({
+                    "volumes": [{"letter": "C", "kind": "fixed", "total": 500u64 * 1073741824, "free": 40u64 * 1073741824, "used": 460u64 * 1073741824}],
+                    "swap_files": [{"path": "C:\\Temp\\x\\swap.vhdx", "bytes": 3u64 * 1073741824, "in_use": false}],
+                    "system_files": [{"name": "hiberfil.sys", "bytes": 6u64 * 1073741824}],
+                    "wslconfig": {"content": "[wsl2]\nautoMemoryReclaim=dropCache\n"}
+                }),
+                "test",
+            ),
+            ..Default::default()
+        };
+        let cfg = Config::default();
+        let ex = Extras::default();
+        let an = analyze(&st, &cfg, &ex, Mode::Windows);
+        catalog(&st, &an, &ex, &cfg, Mode::Windows)
+    }
+
+    #[test]
+    fn plans_follow_language() {
+        crate::i18n::set("en");
+        let plans = sample_plans();
+        let swap = plans.iter().find(|p| p.id == "delete-stale-swap").unwrap();
+        assert_eq!(swap.title, "Delete old swap.vhdx");
+        assert_eq!(swap.est_label, "+3.0 GiB on C:");
+        assert_eq!(total_estimate(&plans), 9 * 1073741824);
+        crate::i18n::set("id");
+        let plans = sample_plans();
+        let swap = plans.iter().find(|p| p.id == "delete-stale-swap").unwrap();
+        assert_eq!(swap.title, "Hapus swap.vhdx lama");
+        assert_eq!(swap.est_label, "+3,0 GiB di C:");
+        assert_eq!(total_estimate(&plans), 9 * 1073741824);
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(ps_quote("C:\\Users\\O'Brien"), "'C:\\Users\\O''Brien'");
+    }
+}
