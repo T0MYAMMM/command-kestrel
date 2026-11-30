@@ -12,6 +12,7 @@ Rust binary with no Electron, Docker, cloud or telemetry. It binds to
 127.0.0.1 only and changes nothing until you click **Approve & run**.
 
 The interface is available in English and Indonesian (switch in the top bar).
+Formerly called *Machine Command Center* (0.1.x).
 
 ![Command center on Windows + WSL2](docs/screenshot.png)
 
@@ -105,6 +106,15 @@ Run this once first (everything stays in user space):
 ```bash
 make setup-tools         # .devtools venv with zig, Rust Windows target, cargo-zigbuild
 ```
+
+### Upgrading from 0.1 (Machine Command Center)
+
+The binary is now `kestrel` (`kestrel.exe`, `kestrel-desk.exe`). On first start
+it moves the database from the old `mcc` data folder to the new `kestrel` one and
+still reads the old config file and `MCC_*` variables. Run
+`kestrel autostart install` once to replace the old login entry; on Windows,
+start `kestrel-desk.exe` instead of `mcc-desk.exe`. If an agent uses the MCP
+server, register it again under the new command (`kestrel mcp`).
 
 ## Start at login
 
