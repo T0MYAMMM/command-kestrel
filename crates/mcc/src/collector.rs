@@ -315,7 +315,7 @@ pub fn scheduled_tasks(ctx: &Ctx) -> Vec<(&'static str, String, u64)> {
     if ctx.mode.windows_host() {
         v.push((
             "scan_windows",
-            tr!("Scan Windows folders", "Scan folder Windows"),
+            tr!("Scan Windows folders", "Pindai folder Windows"),
             s.scan_windows,
         ));
     }
@@ -339,9 +339,9 @@ pub fn scheduled_tasks(ctx: &Ctx) -> Vec<(&'static str, String, u64)> {
 
 fn unix_scan_label(mode: crate::platform::Mode) -> String {
     match mode {
-        crate::platform::Mode::Wsl => tr!("Scan WSL folders", "Scan folder WSL"),
-        crate::platform::Mode::MacOs => tr!("Scan home folder", "Scan folder home"),
-        _ => tr!("Scan folders", "Scan folder"),
+        crate::platform::Mode::Wsl => tr!("Scan WSL folders", "Pindai folder WSL"),
+        crate::platform::Mode::MacOs => tr!("Scan home folder", "Pindai folder home"),
+        _ => tr!("Scan folders", "Pindai folder"),
     }
 }
 
@@ -493,7 +493,7 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
             let v = parse_cleaner_report(&cmd::decode(&out));
             ctx.db.put_scan("cleaner", &v)?;
             let gib = crate::util::fmt_num(ju(&v, "/auto_bytes").unwrap_or(0) as f64 / GIB, 2);
-            let msg = tr!("auto rules ±{gib} GiB", "aturan auto ±{gib} GiB");
+            let msg = tr!("auto rules ~{gib} GiB", "aturan otomatis ~{gib} GiB");
             set_module(
                 ctx,
                 "cleaner",
@@ -542,7 +542,7 @@ fn scan_unix_job(ctx: &Ctx) -> Result<String, String> {
 fn scan_unix_job(_ctx: &Ctx) -> Result<String, String> {
     Err(tr!(
         "Unix folder scan is not available on Windows",
-        "Scan folder Unix tidak tersedia di Windows"
+        "Pindai folder Unix tidak tersedia di Windows"
     ))
 }
 
@@ -829,11 +829,20 @@ fn sync_alerts(ctx: &Ctx) {
             }
         }
         for (id, level) in gone {
+            let was = match level.as_str() {
+                "critical" => tr!("Was critical.", "Sebelumnya kritis."),
+                "watch" => tr!("Was on watch.", "Sebelumnya dipantau."),
+                _ => tr!("Was info.", "Sebelumnya info."),
+            };
             ctx.db.event(
-                "info",
+                "healthy",
                 "alert",
-                &tr!("Resolved", "Teratasi"),
-                &format!("{id} ({level})"),
+                &tr!(
+                    "Resolved: {}",
+                    "Teratasi: {}",
+                    crate::analysis::resolved_subject(&id)
+                ),
+                &format!("{was} ({id})"),
             );
         }
     }

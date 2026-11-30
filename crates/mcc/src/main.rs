@@ -195,7 +195,7 @@ fn serve(cfg: Config, mode: Mode) {
     ctx.db.event(
         "info",
         "system",
-        &tr!("Collector started", "Collector dimulai"),
+        &tr!("Collector started", "Pengumpul dimulai"),
         &format!("pid {} · {}", std::process::id(), mode.id()),
     );
     collector::start(ctx.clone());

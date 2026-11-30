@@ -67,6 +67,26 @@ In WSL, other running distros are shown as a `ps` snapshot (no sparklines).
 
 Machines without a battery hide the battery module.
 
+Battery alerts (thresholds in `[thresholds]` of `config/mcc.toml`):
+
+| Alert id | Level | Rule |
+|---|---|---|
+| `battery-low` | critical | discharging and charge < `battery_charge_pct_critical` (8%) or fewer than `battery_minutes_left_critical` (8) minutes left |
+| `battery-low` | watch | discharging and charge < `battery_charge_pct_watch` (15%) |
+| `battery-health` | critical / watch | full-charge / design capacity < `battery_health_pct_critical` (60%) / `battery_health_pct_watch` (80%) |
+
+"Discharging" means the battery reports discharging, or AC is offline. Minutes
+left come from capacity / rate when the rate is negative, else from the OS
+estimate (`GetSystemPowerStatus.BatteryLifeTime`, sysfs, IOKit).
+
+## Health bars
+
+The health bars (storage free %, memory available %, battery health %) take
+their level from the same thresholds as the alerts for that metric
+(`disk_free_pct_*`, `mem_available_pct_*`, `battery_health_pct_*`), so a bar
+and its alert always show the same level. The target marker comes from
+`[targets]`.
+
 ## History keys
 
 `host.cpu`, `host.mem.in_use`, `host.mem.available`, `host.commit`,

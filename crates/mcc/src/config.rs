@@ -109,6 +109,12 @@ pub struct Thresholds {
     pub commit_pct_watch: f64,
     pub battery_health_pct_watch: f64,
     pub battery_health_pct_critical: f64,
+    /// Charge level (%) below which a discharging battery is "watch".
+    pub battery_charge_pct_watch: f64,
+    /// Charge level (%) below which a discharging battery is "critical".
+    pub battery_charge_pct_critical: f64,
+    /// Minutes of runtime left below which a discharging battery is "critical".
+    pub battery_minutes_left_critical: f64,
     pub ssd_used_pct_watch: f64,
     pub ssd_temp_c_watch: f64,
     pub cpu_temp_c_watch: f64,
@@ -135,6 +141,9 @@ impl Default for Thresholds {
             commit_pct_watch: 90.0,
             battery_health_pct_watch: 80.0,
             battery_health_pct_critical: 60.0,
+            battery_charge_pct_watch: 15.0,
+            battery_charge_pct_critical: 8.0,
+            battery_minutes_left_critical: 8.0,
             ssd_used_pct_watch: 80.0,
             ssd_temp_c_watch: 70.0,
             cpu_temp_c_watch: 90.0,

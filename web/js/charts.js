@@ -1,10 +1,11 @@
 // Small SVG chart kit: thin marks, 2px lines, 2px surface gaps, recessive axes,
 // hover tooltips. Series use neutral sage inks; status colours stay for status.
+// Axes use rounded ticks from zero (0/25/50/75/100 %, whole GiB steps), so a
+// flat line looks flat.
 
-import { esc } from "./fmt.js";
+import { esc, GIB, MIB, num } from "./fmt.js";
 import { locale, t } from "./i18n.js";
 
-const NS = "http://www.w3.org/2000/svg";
 export const SERIES = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
 
 function tipFor(box) {
@@ -12,13 +13,50 @@ function tipFor(box) {
   if (!tip) {
     tip = document.createElement("div");
     tip.className = "chart-tip";
+    tip.setAttribute("aria-hidden", "true");
     box.appendChild(tip);
   }
   return tip;
 }
 
+/** A "nice" step (1, 2, 2.5, 5 × 10^n) so that `span` splits into about `count` parts. */
+function niceStep(span, count = 4) {
+  const raw = span / count || 1;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+/**
+ * Y scale with rounded ticks. kind: "pct" (0-100, steps of 25), "bytes" (from 0,
+ * whole GiB or MiB steps), "temp" (from 0, steps of 10 or 20 °C), else from 0.
+ */
+export function yScale(values, kind) {
+  const max = Math.max(0, ...values);
+  if (kind === "pct") {
+    const top = Math.max(100, Math.ceil(max / 25) * 25);
+    const ticks = [];
+    for (let v = 0; v <= top; v += 25) ticks.push(v);
+    return { y0: 0, y1: top, ticks, label: (v) => `${num(v, 0)}%` };
+  }
+  if (kind === "bytes") {
+    const unit = max >= GIB ? GIB : MIB;
+    const name = unit === GIB ? "GiB" : "MiB";
+    const step = Math.max(1, niceStep(max / unit || 1));
+    const top = Math.max(step, Math.ceil(max / unit / step) * step);
+    const ticks = [];
+    for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v * unit);
+    return { y0: 0, y1: top * unit, ticks, label: (v) => `${num(v / unit, step < 1 ? 1 : 0)} ${name}` };
+  }
+  const step = kind === "temp" ? (max > 60 ? 20 : 10) : niceStep(max || 1);
+  const top = Math.max(step, Math.ceil(max / step) * step);
+  const ticks = [];
+  for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
+  return { y0: 0, y1: top, ticks, label: (v) => (kind === "temp" ? `${num(v, 0)} °C` : num(v, 0)) };
+}
+
 /** Semicircle gauge with stacked segments [{value, color, label}] out of `max`. */
-export function gauge(segments, max, { size = 220, stroke = 16 } = {}) {
+export function gauge(segments, max, { size = 220, stroke = 16, label = "" } = {}) {
   const r = (size - stroke) / 2;
   const cx = size / 2;
   const cy = size / 2;
@@ -31,7 +69,7 @@ export function gauge(segments, max, { size = 220, stroke = 16 } = {}) {
     .map((s) => {
       const l = Math.max(0, (s.value / max) * len - gap);
       const el = `<path d="${arc}" fill="none" stroke="${s.color}" stroke-width="${stroke}" stroke-linecap="butt"
-        stroke-dasharray="0 ${offset} ${l} ${len * 2}" class="gauge-seg" data-l="${l}" data-o="${offset}"><title>${esc(s.label)}</title></path>`;
+        stroke-dasharray="0 ${offset} ${l} ${len * 2}"><title>${esc(s.label)}</title></path>`;
       offset += l + gap;
       return el;
     })
@@ -42,31 +80,14 @@ export function gauge(segments, max, { size = 220, stroke = 16 } = {}) {
     const r2 = r1 + (i % 10 === 0 ? 6 : 3);
     return `<line x1="${cx + r1 * Math.cos(a)}" y1="${cy - r1 * Math.sin(a)}" x2="${cx + r2 * Math.cos(a)}" y2="${cy - r2 * Math.sin(a)}" stroke="var(--line-strong)" stroke-width="1"/>`;
   }).join("");
-  return `<svg viewBox="-14 -14 ${size + 28} ${size / 2 + 22}" role="img" aria-label="${esc(t("chart.gauge"))}">
+  // The remainder (available) is the light track, outlined so its extent is visible.
+  const edge = (rr) => `<path d="M ${cx - rr} ${cy} A ${rr} ${rr} 0 0 1 ${cx + rr} ${cy}" fill="none" stroke="var(--s3)" stroke-width="1"/>`;
+  return `<svg viewBox="-14 -14 ${size + 28} ${size / 2 + 22}" role="img" aria-label="${esc(label || t("chart.gauge"))}">
     ${ticks}
-    <path d="${arc}" fill="none" stroke="var(--card-2)" stroke-width="${stroke}"/>
+    <path d="${arc}" fill="none" stroke="var(--s4)" stroke-width="${stroke}"/>
+    ${edge(r + stroke / 2)}${edge(r - stroke / 2)}
     ${parts}
   </svg>`;
-}
-
-/** Donut with 2px gaps; segments [{label, value, color}]. Returns HTML; call bindDonut after insert. */
-export function donut(segments, { size = 92, stroke = 14 } = {}) {
-  const total = segments.reduce((a, s) => a + Math.max(0, s.value), 0) || 1;
-  const r = (size - stroke) / 2;
-  const c = 2 * Math.PI * r;
-  let off = 0;
-  const parts = segments
-    .filter((s) => s.value > 0)
-    .map((s) => {
-      const l = Math.max(0, (s.value / total) * c - 2);
-      const p = `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${s.color}" stroke-width="${stroke}"
-        stroke-dasharray="${l} ${c - l}" stroke-dashoffset="${-off}" transform="rotate(-90 ${size / 2} ${size / 2})"
-        data-tip="${esc(s.label)}" style="cursor:default"></circle>`;
-      off += l + 2;
-      return p;
-    })
-    .join("");
-  return `<div class="chart-box" style="width:${size}px;flex:none"><svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${parts}</svg></div>`;
 }
 
 /** Hover tooltips for any element with data-tip inside `root`. */
@@ -76,13 +97,13 @@ export function bindTips(root) {
     box.dataset.tipsBound = "1";
     const tip = tipFor(box);
     box.addEventListener("mousemove", (e) => {
-      const t = e.target.closest("[data-tip]");
-      if (!t || !box.contains(t)) {
+      const el = e.target.closest("[data-tip]");
+      if (!el || !box.contains(el)) {
         tip.classList.remove("on");
         return;
       }
       const rb = box.getBoundingClientRect();
-      tip.innerHTML = t.dataset.tip;
+      tip.textContent = el.dataset.tip;
       tip.style.left = `${e.clientX - rb.left}px`;
       tip.style.top = `${e.clientY - rb.top}px`;
       tip.classList.add("on");
@@ -91,51 +112,50 @@ export function bindTips(root) {
   });
 }
 
-/** Tiny sparkline (inline in tables; values are in the adjacent cells). */
-export function sparkline(values, { w = 70, h = 20, color = "var(--s1)" } = {}) {
-  if (!values || values.length < 2) return `<svg width="${w}" height="${h}"></svg>`;
-  const max = Math.max(...values, 1e-9);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const pts = values.map((v, i) => `${((i / (values.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 1 - ((v - min) / span) * (h - 3)).toFixed(1)}`);
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+/**
+ * Tiny sparkline (inline in tables; values are in the adjacent cells).
+ * `max` fixes the top of the scale so rows share one scale (0.3 % CPU stays flat).
+ */
+export function sparkline(values, { w = 70, h = 20, color = "var(--s1)", max } = {}) {
+  if (!values || values.length < 2) return `<svg width="${w}" height="${h}" aria-hidden="true"></svg>`;
+  const top = Math.max(max ?? Math.max(...values), 1e-9);
+  const pts = values.map((v, i) => `${((i / (values.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 1 - (Math.min(v, top) / top) * (h - 3)).toFixed(1)}`);
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><line x1="1" x2="${w - 1}" y1="${h - 1}" y2="${h - 1}" stroke="var(--line)" stroke-width="1"/><polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
 /**
  * Line chart into `box` (a .chart-box element).
- * series: [{name, points: [[ts, value], ...], color}]; fmt formats values.
+ * series: [{name, points: [[ts, value], ...], color}]; fmt formats values for
+ * tooltips; kind picks the axis ("pct", "bytes", "temp"); label is the chart's
+ * accessible name (its question).
  */
-export function lineChart(box, series, { height = 160, fmt = (v) => v, yMin, area = true, timeFmt, compact = false } = {}) {
+export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt } = {}) {
   const all = series.flatMap((s) => s.points);
   if (!all.length) {
     box.innerHTML = `<div class="empty-chart">${esc(t("chart.noHistory"))}</div>`;
     return;
   }
-  const W = Math.max(280, box.clientWidth || 600);
+  const W = Math.max(260, box.clientWidth || 600);
   const H = height;
-  const pad = { l: 8, r: 8, t: 10, b: compact ? 6 : 20 };
+  const pad = { l: 8, r: 8, t: 12, b: 20 };
   const xs = all.map((p) => p[0]);
-  const ys = all.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  let y0 = yMin ?? Math.min(...ys);
-  let y1 = Math.max(...ys);
-  if (y1 === y0) { y1 += 1; y0 = Math.max(0, y0 - 1); }
-  const yr = y1 - y0;
-  y1 += yr * 0.08;
-  if (yMin === undefined) y0 = Math.max(0, y0 - yr * 0.08);
-  const X = (t) => pad.l + ((t - x0) / (x1 - x0 || 1)) * (W - pad.l - pad.r);
-  const Y = (v) => pad.t + (1 - (v - y0) / (y1 - y0)) * (H - pad.t - pad.b);
-  const seen = new Set();
-  const grid = (compact ? [0, 1] : [0, 0.5, 1]).map((f) => {
-    const v = y0 + f * (y1 - y0);
-    const label = fmt(v);
-    const text = seen.has(label) ? "" : `<text x="${W - pad.r}" y="${Y(v) - 4}" text-anchor="end">${esc(label)}</text>`;
-    seen.add(label);
-    return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/>${compact ? "" : text}`;
-  }).join("");
+  const sc = yScale(all.map((p) => p[1]), kind);
+  const { y0, y1 } = sc;
+  const X = (ts) => pad.l + ((ts - x0) / (x1 - x0 || 1)) * (W - pad.l - pad.r);
+  const Y = (v) => pad.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - pad.t - pad.b);
+  const grid = sc.ticks.map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/>
+    <text x="${pad.l}" y="${Y(v) - 4}" text-anchor="start">${esc(sc.label(v))}</text>`).join("");
   const tf = timeFmt || ((ts) => new Date(ts).toLocaleString(locale(), (x1 - x0) > 2 * 86400e3 ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
-  const xl = compact ? "" : [x0, (x0 + x1) / 2, x1].map((ts, i) => `<text x="${X(ts)}" y="${H - 4}" text-anchor="${["start", "middle", "end"][i]}">${esc(tf(ts))}</text>`).join("");
+  // Start, middle and end labels; drop repeats (a short history formats to the same minute).
+  const xTicks = [];
+  for (const ts of x1 - x0 < 60000 ? [x0] : [x0, (x0 + x1) / 2, x1]) {
+    if (!xTicks.length || tf(ts) !== tf(xTicks[xTicks.length - 1])) xTicks.push(ts);
+  }
+  const anchor = (i) => (xTicks.length === 1 ? "start" : i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle");
+  const xl = xTicks.map((ts, i) => `<text x="${X(ts)}" y="${H - 4}" text-anchor="${anchor(i)}">${esc(tf(ts))}</text>`).join("");
   const paths = series.map((s, i) => {
+    if (!s.points.length) return "";
     const color = s.color || SERIES[i];
     // Break the line where the collector was not running (gap > 5× the usual step, min 10 min).
     const steps = s.points.slice(1).map((p, j) => p[0] - s.points[j][0]).sort((a, b) => a - b);
@@ -147,8 +167,10 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, yMin, are
     return `${fill}<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${X(last[0])}" cy="${Y(last[1])}" r="4" fill="${color}" stroke="var(--card)" stroke-width="2"/>`;
   }).join("");
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" class="axis">${grid}${xl}${paths}
-    <line class="xh" y1="${pad.t}" y2="${H - pad.b}" stroke="var(--ink-4)" stroke-width="1" visibility="hidden"/>
+  // Accessible summary: the question plus each series' latest value.
+  const latest = series.filter((s) => s.points.length).map((s) => `${s.name}: ${fmt(s.points[s.points.length - 1][1])}`).join(", ");
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" class="axis" role="img" aria-label="${esc([label, latest].filter(Boolean).join(". "))}">${grid}${xl}${paths}
+    <line class="xh" y1="${pad.t}" y2="${H - pad.b}" stroke="var(--ink-3)" stroke-width="1" visibility="hidden"/>
     <g class="dots"></g></svg>`;
   const legend = series.length > 1
     ? `<div class="legend">${series.map((s, i) => `<span><i class="sw" style="background:${s.color || SERIES[i]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
@@ -161,10 +183,11 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, yMin, are
     const rb = svg.getBoundingClientRect();
     const mx = ((e.clientX - rb.left) / rb.width) * W;
     const at = x0 + ((mx - pad.l) / (W - pad.l - pad.r)) * (x1 - x0);
-    let html = `<div style="opacity:.7">${esc(new Date(at).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))}</div>`;
+    let html = `<div style="opacity:.75">${esc(new Date(at).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))}</div>`;
     let dotHtml = "";
     let px = mx;
     series.forEach((s, i) => {
+      if (!s.points.length) return;
       let best = s.points[0];
       for (const p of s.points) if (Math.abs(p[0] - at) < Math.abs(best[0] - at)) best = p;
       px = X(best[0]);
@@ -188,21 +211,25 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, yMin, are
   });
 }
 
-/** Column chart [{label, value, tip}] into `box`; negative values go below a zero baseline. */
-export function columns(box, items, { height = 120, fmt = (v) => v, color = "var(--s1)" } = {}) {
+/**
+ * Column chart [{label, value, tip}] into `box`; negative values go below a zero
+ * baseline. Every column carries its value when there are few columns.
+ */
+export function columns(box, items, { height = 120, fmt = (v) => v, color = "var(--s1)", label = "" } = {}) {
   if (!items.length) {
     box.innerHTML = `<div class="empty-chart">${esc(t("chart.needDays"))}</div>`;
     return;
   }
   const W = Math.max(260, box.clientWidth || 500);
   const H = height;
-  const pad = { t: 14, b: 18 };
+  const labelled = items.length <= 10;
+  const pad = { t: labelled ? 20 : 12, b: 20 };
   const max = Math.max(...items.map((i) => i.value), 0);
   const min = Math.min(...items.map((i) => i.value), 0);
   const span = max - min || 1;
-  const Y = (v) => pad.t + ((max - v) / span) * (H - pad.t - pad.b);
+  const Y = (v) => pad.t + ((max - v) / span) * (H - pad.t - pad.b - (min < 0 && labelled ? 14 : 0));
   const band = W / items.length;
-  const bw = Math.min(24, band - 2);
+  const bw = Math.min(28, band - 4);
   const bars = items.map((it, i) => {
     const x = i * band + (band - bw) / 2;
     const y = Math.min(Y(it.value), Y(0));
@@ -212,25 +239,23 @@ export function columns(box, items, { height = 120, fmt = (v) => v, color = "var
     const d = up
       ? `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${y + h}Z`
       : `M${x},${y}V${y + h - r}Q${x},${y + h} ${x + r},${y + h}H${x + bw - r}Q${x + bw},${y + h} ${x + bw},${y + h - r}V${y}Z`;
-    return `<path d="${d}" fill="${color}" data-tip="${esc(it.tip || `${it.label}: ${fmt(it.value)}`)}"/>
-      <rect x="${i * band}" y="0" width="${band}" height="${H}" fill="transparent" data-tip="${esc(it.tip || `${it.label}: ${fmt(it.value)}`)}"/>
-      ${i === 0 || i === items.length - 1 ? `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${esc(it.label)}</text>` : ""}`;
+    const tip = it.tip || `${it.label}: ${fmt(it.value)}`;
+    const val = labelled ? `<text class="val" x="${x + bw / 2}" y="${up ? y - 5 : y + h + 12}" text-anchor="middle">${esc(fmt(it.value))}</text>` : "";
+    const showX = labelled || i === 0 || i === items.length - 1;
+    return `<path d="${d}" fill="${color}" data-tip="${esc(tip)}"/>${val}
+      <rect x="${i * band}" y="0" width="${band}" height="${H}" fill="transparent" data-tip="${esc(tip)}"/>
+      ${showX ? `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${esc(it.label)}</text>` : ""}`;
   }).join("");
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" class="axis"><line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--line-strong)"/>${bars}</svg>`;
+  const summary = items.map((it) => `${it.label}: ${fmt(it.value)}`).join(", ");
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" class="axis" role="img" aria-label="${esc([label, summary].filter(Boolean).join(". "))}"><line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--line-strong)"/>${bars}</svg>`;
   bindTips(box.parentElement || box);
 }
 
-/** Horizontal segmented bar (HTML) with 2px gaps; segments [{value, color, label}]. */
+/** Horizontal segmented bar (HTML) with 2px gaps; segments [{value, color, label, rem}]. */
 export function segbar(segments, { height = 10 } = {}) {
   const total = segments.reduce((a, s) => a + Math.max(0, s.value), 0) || 1;
-  return `<div class="chart-box"><div class="segbar" style="height:${height}px">${segments
+  return `<div class="chart-box"><div class="segbar" style="height:${height}px" role="img" aria-label="${esc(segments.map((s) => s.label).join(", "))}">${segments
     .filter((s) => s.value > 0)
-    .map((s) => `<i style="flex-grow:${s.value / total};background:${s.color}" data-tip="${esc(s.label)}"></i>`)
+    .map((s) => `<i class="${s.rem || s.color === "var(--s4)" ? "rem" : ""}" style="flex-grow:${s.value / total};background:${s.color}" data-tip="${esc(s.label)}"></i>`)
     .join("")}</div></div>`;
-}
-
-export function svgEl(tag, attrs = {}) {
-  const el = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  return el;
 }

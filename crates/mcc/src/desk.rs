@@ -21,7 +21,7 @@ fn row(label: &str, value: String, sub: String, level: &str, segments: Vec<Value
 fn missing(label: &str) -> Value {
     row(
         label,
-        "—".into(),
+        tr!("n/a", "t/a"),
         tr!("unavailable", "tidak tersedia"),
         "",
         vec![],
@@ -70,15 +70,15 @@ fn disk_row(an: &Analysis, ex: &Extras, reclaim: u64) -> Value {
     );
     if reclaim > 0 {
         sub.push_str(&tr!(
-            " · ±{} can be freed",
-            " · ±{} bisa dikosongkan",
+            " · ~{} can be freed",
+            " · ~{} bisa dibebaskan",
             fmt_bytes(reclaim as f64)
         ));
     }
     if let Some(d) = ex.disk_full_days {
         sub.push_str(&tr!(
-            " · full in ±{} days",
-            " · penuh ±{} hari",
+            " · full in about {} days",
+            " · penuh dalam sekitar {} hari",
             fmt_num(d.max(0.0), 0)
         ));
     }
@@ -277,7 +277,7 @@ mod tests {
         let d = desk_json(&st, &an, &Extras::default(), 0);
         assert_eq!(d["status"]["label"], "Memuat");
         assert_eq!(d["headline"], "Mengumpulkan data pertama…");
-        assert_eq!(d["rows"][0]["value"], "—");
+        assert_eq!(d["rows"][0]["value"], "t/a");
         assert_eq!(d["rows"].as_array().unwrap().len(), 3, "no battery row");
         assert_eq!(d["lang"], "id");
     }
@@ -350,7 +350,7 @@ mod tests {
         assert!(disk["sub"]
             .as_str()
             .unwrap()
-            .contains("±53,0 GiB bisa dikosongkan"));
+            .contains("~53,0 GiB bisa dibebaskan"));
         let mem = &d["rows"][1];
         assert_eq!(mem["sub"], "Windows 16,0 · WSL 5,0 + cache 7,0 GiB");
         let bat = &d["rows"][3];

@@ -7,14 +7,21 @@ import { locale, t, levelLabel } from "./i18n.js";
 export const GIB = 1024 ** 3;
 export const MIB = 1024 ** 2;
 
+/** Text for a missing value: "n/a" / "t/a" (never an em dash). */
+export function na() {
+  return t("common.na");
+}
+
+const missing = (v) => v === null || v === undefined || Number.isNaN(v);
+
 export function num(v, d = 1) {
-  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  if (missing(v)) return na();
   return Number(v).toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 /** Split bytes into [number string, unit] for "big number + small unit" layouts. */
 export function bytesParts(b, forceUnit) {
-  if (b === null || b === undefined) return ["—", ""];
+  if (missing(b)) return [na(), ""];
   const a = Math.abs(b);
   let unit = forceUnit || (a >= GIB ? "GiB" : a >= MIB ? "MiB" : a >= 1024 ? "KiB" : "B");
   const div = { GiB: GIB, MiB: MIB, KiB: 1024, B: 1 }[unit];
@@ -29,23 +36,23 @@ export function bytes(b, forceUnit) {
 }
 
 export function pct(v, d = 1) {
-  return v === null || v === undefined || Number.isNaN(v) ? "—" : `${num(v, d)}%`;
+  return missing(v) ? na() : `${num(v, d)}%`;
 }
 
 const TIME = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 
 export function hhmm(ms) {
-  if (!ms) return "—";
+  if (!ms) return na();
   return new Date(ms).toLocaleTimeString(locale(), TIME).replace(".", ":");
 }
 
 export function hhmmss(ms) {
-  if (!ms) return "—";
+  if (!ms) return na();
   return new Date(ms).toLocaleTimeString(locale(), { ...TIME, second: "2-digit" }).replaceAll(".", ":");
 }
 
 export function dateShort(ms) {
-  if (!ms) return "—";
+  if (!ms) return na();
   return new Date(ms).toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 
@@ -75,7 +82,7 @@ export function inFuture(ms, now = Date.now()) {
 
 /** Compact duration: "1d 4h", "2h 5m", "7m", "40 s". */
 export function duration(sec) {
-  if (sec === null || sec === undefined) return "—";
+  if (missing(sec)) return na();
   sec = Math.round(sec);
   const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
   if (d) return t("dur.dh", { d, h });
@@ -88,9 +95,13 @@ export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-/** Attribute string for the "source" tooltip. */
+/**
+ * Attribute string for the "source" tooltip. Hover shows it per number; the
+ * keyboard reaches all sources of a card through its (i) button, so numbers
+ * are not tab stops.
+ */
 export function src(source, ts) {
-  return `data-src="${esc(source || "")}" data-ts="${ts || ""}" tabindex="0"`;
+  return `data-src="${esc(source || "")}" data-ts="${ts || ""}"`;
 }
 
 export function greeting(now = new Date()) {

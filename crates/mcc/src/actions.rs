@@ -118,7 +118,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: format!("compact-vhdx:{name}"),
             kind: Kind::CompactVhdx { distro: name.clone(), path: path.clone(), docker: false },
-            title: format!("Compact VHDX {name}"),
+            title: tr!("Compact VHDX {name}", "Padatkan VHDX {name}"),
             summary: tr!(
                 "Return the free space inside {name} to drive C:.",
                 "Kembalikan ruang kosong di dalam {name} ke drive C:."
@@ -367,7 +367,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 est_bytes: Some(est),
                 est_label: tr!(
                     "+{} (from the last folder scan)",
-                    "+{} (dari scan folder terakhir)",
+                    "+{} (dari pemindaian folder terakhir)",
                     fmt_bytes(est as f64)
                 ),
                 command: lines.join("\n"),
@@ -420,7 +420,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         risk: "low",
         risk_detail: tr!(
             "Approve rules (stale-deps, crossdevice-old, recycle-bin) do not run. Open browsers/apps are skipped.",
-            "Aturan approve (stale-deps, crossdevice-old, recycle-bin) tidak dijalankan. Browser/app yang terbuka dilewati."
+            "Aturan yang butuh persetujuan (stale-deps, crossdevice-old, recycle-bin) tidak dijalankan. Browser dan aplikasi yang terbuka dilewati."
         ),
         reversible: false,
         undo: tr!(
@@ -451,8 +451,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             est_bytes: Some(held),
             est_label: tr!(
-                "±{} RAM back to Windows",
-                "±{} RAM kembali ke Windows",
+                "~{} RAM back to Windows",
+                "~{} RAM kembali ke Windows",
                 fmt_bytes(held as f64)
             ),
             command: tr!(
@@ -471,7 +471,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             reversible: true,
             undo: tr!(
                 "Undo restores .wslconfig from the backup.",
-                "Undo memulihkan .wslconfig dari backup."
+                "Batalkan memulihkan .wslconfig dari cadangan."
             ),
             needs_admin: false,
             needs_wsl_shutdown: false,
@@ -518,7 +518,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     reversible: true,
                     undo: tr!(
                         "Undo restores .wslconfig from the backup.",
-                        "Undo memulihkan .wslconfig dari backup."
+                        "Batalkan memulihkan .wslconfig dari cadangan."
                     ),
                     needs_admin: false,
                     needs_wsl_shutdown: false,
@@ -582,7 +582,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             command: "SystemPropertiesPerformance.exe → Advanced → Virtual memory → Change".into(),
             impact: tr!(
                 "Needs admin and a Windows restart. A small pagefile can make apps fail when memory commit is high.",
-                "Butuh admin dan restart Windows. Pagefile kecil bisa membuat aplikasi gagal saat commit memory tinggi."
+                "Butuh admin dan restart Windows. Pagefile kecil bisa membuat aplikasi gagal saat commit memori tinggi."
             ),
             risk: "medium",
             risk_detail: tr!(
@@ -633,7 +633,7 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
         &tr!("Approved: {}", "Disetujui: {}", plan.title),
         &tr!(
             "starts in {} seconds; Undo cancels",
-            "mulai dalam {} detik; Undo membatalkan",
+            "mulai dalam {} detik; Batalkan menghentikannya",
             ctx.cfg.actions.grace_seconds
         ),
     );

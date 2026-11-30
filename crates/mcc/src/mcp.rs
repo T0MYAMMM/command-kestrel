@@ -332,7 +332,7 @@ pub fn check_space(s: &Value, args: &Value) -> Value {
         "verdict": if ok {
             format!("Enough: {} needed, {} effectively available.", fmt_bytes(need as f64), fmt_bytes(effective as f64))
         } else {
-            format!("Not safe: {} needed, only {} effectively available (keep ±{} free on C:). See machine_recommendations.", fmt_bytes(need as f64), fmt_bytes(effective as f64), fmt_bytes(keep as f64))
+            format!("Not safe: {} needed, only {} effectively available (keep about {} free on C:). See machine_recommendations.", fmt_bytes(need as f64), fmt_bytes(effective as f64), fmt_bytes(keep as f64))
         },
         "note": "For WSL the limit is free space on C:, because ext4.vhdx grows on C:, not free space as df reports it.",
     })

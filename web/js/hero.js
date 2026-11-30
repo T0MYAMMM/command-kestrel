@@ -1,10 +1,12 @@
 // Isometric "machine miniature": the system volume is the slab; every consumer is a
 // block whose footprint AREA is proportional to its bytes (an isometric treemap).
-// Free space is the empty, dotted part of the slab. Pins carry status.
+// Free space is the empty, dotted part of the slab. Pins carry status (static,
+// no pulse). Wide screens label pins with callouts; below 620 px the pins are
+// numbered and a legend list under the drawing replaces the callouts.
 
-import { bytes, esc, pct } from "./fmt.js";
+import { bytes, esc } from "./fmt.js";
 import { statusIcon } from "./icons.js";
-import { levelClass, t } from "./i18n.js";
+import { levelClass, levelLabel, t } from "./i18n.js";
 
 const C30 = Math.cos(Math.PI / 6);
 const S30 = 0.5;
@@ -63,9 +65,16 @@ function racks(x, y, w, d, h) {
   return s;
 }
 
-/** Render the scene; returns callout anchors. */
-export function renderHero(scene, data, onPick) {
-  const { total, consumers, levels, reduced } = data;
+/** Width below which callouts give way to a numbered legend. */
+export const LEGEND_BELOW = 620;
+
+/**
+ * Render the scene into `scene`; `legend` (an <ol>) gets the numbered list
+ * used on narrow screens. `onPick(key)` runs when a block, pin label or
+ * legend row is chosen.
+ */
+export function renderHero(scene, data, onPick, legend) {
+  const { total, consumers, levels } = data;
   const W = scene.clientWidth || 640;
   const H = scene.clientHeight || 430;
   const S = 10; // slab size in world units
@@ -97,11 +106,11 @@ export function renderHero(scene, data, onPick) {
     const h = k.h;
     let shape;
     if (it.usedBytes !== undefined && it.usedBytes < it.bytes) {
-      // Solid part = real usage; translucent part above = reclaimable (still on the host).
+      // Solid part = real usage; translucent part above = space that can be freed (still on the host).
       const hs = Math.max(0.15, h * (it.usedBytes / it.bytes));
       shape = box(x, y, 0, w, d, hs, k) +
         box(x, y, hs, w, d, h - hs, { top: "rgba(255,255,255,.55)", left: "rgba(251,241,223,.75)", right: "rgba(240,223,191,.75)" }) +
-        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="#c98a1b" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
+        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="#b07613" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
     } else {
       shape = box(x, y, 0, w, d, h, k);
     }
@@ -111,70 +120,56 @@ export function renderHero(scene, data, onPick) {
     anchors.push({ ...it, at: P(x + w / 2, y + d / 2, h) });
   }
   // Disk pin at the front edge of the slab.
-  anchors.push({ key: "disk", label: data.diskLabel, at: P(S, S * 0.72, 0), disk: true });
+  anchors.push({ key: "disk", label: data.diskLabel, title: data.diskLabel, sub: data.diskSub, at: P(S, S * 0.72, 0), disk: true });
 
   // Fit projected bounds into the container.
   const corners = [[0, 0, -T], [S, 0, -T], [S, S, -T], [0, S, -T], [0, 0, 3.6], [S, 0, 3.6], [0, S, 3.6]].map((p) => P(...p));
   const minX = Math.min(...corners.map((c) => c[0])), maxX = Math.max(...corners.map((c) => c[0]));
   const minY = Math.min(...corners.map((c) => c[1])), maxY = Math.max(...corners.map((c) => c[1]));
-  const scale = Math.min((W * 0.86) / (maxX - minX), (H * 0.82) / (maxY - minY));
+  const narrowLegend = W < LEGEND_BELOW;
+  const scale = Math.min((W * (narrowLegend ? 0.94 : 0.86)) / (maxX - minX), (H * (narrowLegend ? 0.9 : 0.82)) / (maxY - minY));
   const ox = W / 2 - ((minX + maxX) / 2) * scale;
-  const oy = H * 0.54 - ((minY + maxY) / 2) * scale;
+  const oy = H * (narrowLegend ? 0.5 : 0.54) - ((minY + maxY) / 2) * scale;
   const toScreen = ([px, py]) => [ox + px * scale, oy + py * scale];
 
   let pins = "";
   let lines = "";
   const html = [];
-  const sorted = anchors.filter((a) => a.disk || a.bytes / total > 0.025);
-  sorted.forEach((a, i) => {
+  const rows = [];
+  const shown = anchors.filter((a) => a.disk || a.bytes / total > 0.025);
+  shown.forEach((a, i) => {
     const [sx, sy] = toScreen(a.at);
     const lvl = levelClass(levels[a.key] || "healthy");
-    const side = a.disk ? 1 : i % 2 === 0 ? -1 : 1;
-    const cx = Math.min(W - 130, Math.max(130, sx + side * (40 + (i % 3) * 18)));
-    const cy = Math.max(46, sy - 54 - (i % 2) * 26);
-    lines += `<polyline points="${sx},${sy} ${sx},${cy + 2} ${cx},${cy + 2}" fill="none" stroke="rgba(35,38,31,.45)" stroke-width="1"/>`;
     const color = { critical: "var(--crit)", watch: "var(--warn)", info: "var(--info)", healthy: "var(--ok)" }[lvl];
-    pins += (lvl === "critical" && !reduced ? `<circle cx="${sx}" cy="${sy}" r="9" fill="${color}" class="pin-pulse"/>` : "") +
-      `<circle cx="${sx}" cy="${sy}" r="9" fill="${color}" stroke="#fff" stroke-width="2.5"/><circle cx="${sx}" cy="${sy}" r="3" fill="#fff"/>`;
-    html.push(`<button class="callout ${lvl}" data-key="${esc(a.key)}" style="left:${cx}px;top:${cy}px" type="button">
-      <span class="ic">${statusIcon(lvl)}</span>
-      <span><span class="t1">${esc(a.title || a.label)}</span><br><span class="t2">${esc(a.sub || "")}</span></span></button>`);
+    const n = i + 1;
+    if (narrowLegend) {
+      pins += `<circle cx="${sx}" cy="${sy}" r="10" fill="${color}" stroke="#fff" stroke-width="2"/><text x="${sx}" y="${sy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">${n}</text>`;
+    } else {
+      const side = a.disk ? 1 : i % 2 === 0 ? -1 : 1;
+      const cx = Math.min(W - 130, Math.max(130, sx + side * (40 + (i % 3) * 18)));
+      const cy = Math.max(46, sy - 54 - (i % 2) * 26);
+      lines += `<polyline points="${sx},${sy} ${sx},${cy + 2} ${cx},${cy + 2}" fill="none" stroke="rgba(35,38,31,.45)" stroke-width="1"/>`;
+      pins += `<circle cx="${sx}" cy="${sy}" r="9" fill="${color}" stroke="#fff" stroke-width="2.5"/><circle cx="${sx}" cy="${sy}" r="3" fill="#fff"/>`;
+      html.push(`<button class="callout ${lvl}" data-key="${esc(a.key)}" style="left:${cx}px;top:${cy}px" type="button" aria-label="${esc(`${a.title || a.label}: ${a.sub || ""}. ${levelLabel(lvl)}`)}">
+      <span class="ic" aria-hidden="true">${statusIcon(lvl)}</span>
+      <span aria-hidden="true"><span class="t1">${esc(a.title || a.label)}</span><br><span class="t2">${esc(a.sub || "")}</span></span></button>`);
+    }
+    rows.push(`<li><button type="button" data-key="${esc(a.key)}"><span class="n ${lvl}" aria-hidden="true">${n}</span><span><b>${esc(a.title || a.label)}</b><span class="sr-only">, ${esc(levelLabel(lvl))}</span></span><span class="t2">${esc(a.sub || "")}</span></button></li>`);
   });
 
   scene.classList.toggle("narrow", W < 680);
+  scene.classList.toggle("legend-mode", narrowLegend);
   scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("hero.aria", { name: data.diskName || "" }))}">
       <defs><pattern id="freeDots" width="0.22" height="0.22" patternUnits="userSpaceOnUse"><circle cx="0.06" cy="0.06" r="0.035" fill="#eef1e9"/></pattern></defs>
       <g transform="translate(${ox} ${oy}) scale(${scale})" class="world">${svg}</g>
       ${lines}${pins}
     </svg>${html.join("")}`;
-  scene.querySelectorAll("[data-key]").forEach((el) => el.addEventListener("click", () => onPick(el.dataset.key)));
-}
-
-/** Small decorative iso art for the category cards. */
-export function miniArt(kind) {
-  const W = 320, H = 150;
-  let body = "";
-  const slab = { top: "#b5c1aa", left: "#97a48b", right: "#84917a" };
-  if (kind === "storage") {
-    body += box(0, 0, -0.4, 6, 6, 0.4, slab);
-    body += box(0.5, 0.5, 0, 2.4, 2.4, 1.9, KIND.wsl) + box(3.2, 0.5, 0, 2.3, 2.4, 1.2, KIND.docker) + box(0.5, 3.2, 0, 2.4, 2.3, 0.9, KIND.windows);
-    body += box(3.2, 3.2, 0, 2.3, 2.3, 0.35, KIND.system);
-  } else if (kind === "memory") {
-    body += box(0, 0, -0.4, 6, 6, 0.4, slab);
-    body += box(1, 1, 0, 4, 4, 0.5, { top: "#3a3e35", left: "#2a2d26", right: "#23261f" });
-    for (let i = 0; i < 4; i++) body += box(1.3 + i * 0.95, 0.4, 0, 0.35, 0.6, 0.25, KIND.system) + box(5.0, 1.3 + i * 0.95, 0, 0.6, 0.35, 0.25, KIND.system);
-    body += box(2, 2, 0.5, 2, 2, 0.12, { top: "#7d8a76", left: "#6a7664", right: "#5c6757" });
-  } else {
-    body += box(0, 0, -0.4, 6, 6, 0.4, slab);
-    body += box(1, 1.5, 0, 3.6, 2.4, 1.3, KIND.wsl) + box(4.6, 2.3, 0, 0.45, 0.8, 0.8, KIND.docker);
-    body += box(1.25, 1.75, 1.3, 2.2, 1.9, 0.06, { top: "#3e5c3a", left: "#2f4a2c", right: "#2a4127" });
+  if (legend) {
+    legend.innerHTML = narrowLegend ? rows.join("") : "";
+    legend.classList.toggle("on", narrowLegend);
+    legend.querySelectorAll("[data-key]").forEach((el) => el.addEventListener("click", () => onPick(el.dataset.key)));
   }
-  const corners = [[0, 0, -0.4], [6, 0, -0.4], [6, 6, -0.4], [0, 6, -0.4], [0, 0, 2], [6, 6, 2]].map((p) => P(...p));
-  const minX = Math.min(...corners.map((c) => c[0])), maxX = Math.max(...corners.map((c) => c[0]));
-  const minY = Math.min(...corners.map((c) => c[1])), maxY = Math.max(...corners.map((c) => c[1]));
-  const sc = Math.min((W * 0.62) / (maxX - minX), (H * 0.8) / (maxY - minY));
-  const ox = W / 2 - ((minX + maxX) / 2) * sc, oy = H / 2 - ((minY + maxY) / 2) * sc;
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g transform="translate(${ox} ${oy}) scale(${sc})">${body}</g></svg>`;
+  scene.querySelectorAll("[data-key]").forEach((el) => el.addEventListener("click", () => onPick(el.dataset.key)));
 }
 
 export function calloutText(c, distros) {
@@ -186,4 +181,3 @@ export function calloutText(c, distros) {
   return { title: c.label, sub: bytes(c.bytes) };
 }
 
-export { pct };

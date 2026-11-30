@@ -11,18 +11,18 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark">M</span><span>Machine</span></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>Machine</span></div>
       <nav class="tabs" aria-label="Main navigation" data-i18n-attr="aria-label:nav.main">
-        <div class="tabs-inner" role="tablist" id="tabs"></div>
+        <div class="tabs-inner" role="tablist" id="tabs" aria-label="Main navigation" data-i18n-attr="aria-label:nav.main"></div>
       </nav>
       <div class="top-actions">
         <div class="seg lang-seg" role="group" aria-label="Language" data-i18n-attr="aria-label:nav.language" id="lang">
           <button type="button" data-lang="en" lang="en" title="English" aria-pressed="true">EN</button><button type="button" data-lang="id" lang="id" title="Bahasa Indonesia" aria-pressed="false">ID</button>
         </div>
-        <button class="pill-btn" id="btn-palette" type="button" title="Search (Ctrl+K)" data-i18n-attr="title:nav.searchTitle"><span id="ic-search"></span><span data-i18n="nav.search">Search</span></button>
-        <div style="position:relative">
-          <button class="icon-btn" id="btn-bell" type="button" aria-label="Notifications" data-i18n-attr="aria-label:nav.notifications" aria-expanded="false"><span id="ic-bell"></span><span class="dot" id="bell-dot" hidden></span></button>
-          <div class="notif" id="notif" hidden></div>
+        <button class="pill-btn" id="btn-palette" type="button" aria-label="Search (Ctrl+K)" title="Search (Ctrl+K)" data-i18n-attr="title:nav.searchTitle;aria-label:nav.searchTitle"><span id="ic-search"></span><span class="lbl" data-i18n="nav.search">Search</span></button>
+        <div class="notif-wrap">
+          <button class="icon-btn" id="btn-bell" type="button" aria-label="Notifications" data-i18n-attr="aria-label:nav.notifications" aria-expanded="false" aria-controls="notif"><span id="ic-bell"></span><span class="dot" id="bell-dot" hidden></span></button>
+          <div class="notif" id="notif" role="region" aria-label="Notifications" data-i18n-attr="aria-label:nav.notifications" hidden></div>
         </div>
       </div>
     </header>
@@ -34,9 +34,10 @@
       </div>
       <span class="chip" id="machine-chip">&nbsp;</span>
       <div class="head-right">
-        <span class="chip live" id="live"><span class="pulse"></span><span id="live-text" data-i18n="live.connecting">Connecting…</span></span>
-        <label class="range">
-          <select id="range" aria-label="Chart time range" data-i18n-attr="aria-label:range.label">
+        <span class="chip live" id="live" role="status"><span class="pulse" aria-hidden="true"></span><span id="live-text" data-i18n="live.connecting">Connecting…</span></span>
+        <label class="range" id="range-wrap">
+          <span class="sr-only" data-i18n="range.label">Chart time range</span>
+          <select id="range">
             <option value="1h" data-i18n="range.opt.1h">Last hour</option>
             <option value="24h" selected data-i18n="range.opt.24h">Last 24 hours</option>
             <option value="7d" data-i18n="range.opt.7d">Last 7 days</option>
@@ -48,20 +49,20 @@
     </div>
 
     <main>
-      <section class="view" id="view-command"></section>
-      <section class="view" id="view-storage" hidden></section>
-      <section class="view" id="view-memory" hidden></section>
-      <section class="view" id="view-processes" hidden></section>
-      <section class="view" id="view-battery" hidden></section>
-      <section class="view" id="view-actions" hidden></section>
-      <section class="view" id="view-log" hidden></section>
+      <section class="view" id="view-command" role="tabpanel" aria-labelledby="tab-command"></section>
+      <section class="view" id="view-storage" role="tabpanel" aria-labelledby="tab-storage" hidden></section>
+      <section class="view" id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden></section>
+      <section class="view" id="view-processes" role="tabpanel" aria-labelledby="tab-processes" hidden></section>
+      <section class="view" id="view-battery" role="tabpanel" aria-labelledby="tab-battery" hidden></section>
+      <section class="view" id="view-actions" role="tabpanel" aria-labelledby="tab-actions" hidden></section>
+      <section class="view" id="view-log" role="tabpanel" aria-labelledby="tab-log" hidden></section>
     </main>
 
     <footer class="footer" id="footer"></footer>
   </div>
 
-  <div class="modal-back" id="modal" hidden><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" id="modal-body"></div></div>
-  <div class="toast-zone" id="toasts" aria-live="polite"></div>
+  <dialog class="modal" id="modal" aria-labelledby="modal-title"><div class="modal-body" id="modal-body"></div></dialog>
+  <div class="toast-zone" id="toasts" role="status" aria-live="polite"></div>
   <div class="src-tip" id="src-tip" role="tooltip"></div>
   <script type="module" src="js/app.js"></script>
 </body>

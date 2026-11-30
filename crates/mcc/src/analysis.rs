@@ -450,6 +450,38 @@ fn push(
     });
 }
 
+/// Charge state of the battery block: percent, whether it runs on battery,
+/// and minutes left (capacity / rate while discharging, else the OS estimate).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatteryCharge {
+    pub percent: f64,
+    pub discharging: bool,
+    pub minutes_left: Option<f64>,
+}
+
+/// Read [`BatteryCharge`] from the battery module data; `None` without a battery or percent.
+pub fn battery_charge(data: &Value) -> Option<BatteryCharge> {
+    if data["present"] == false {
+        return None;
+    }
+    let percent = jf(data, "/percent")?;
+    let status = &data["batteries"][0]["status"];
+    let discharging =
+        status["discharging"] == true || (data["ac_online"] == false && status["charging"] != true);
+    let rate = jf(status, "/rate_mw");
+    let cap = jf(status, "/capacity_mwh");
+    let minutes_left = match (discharging, rate, cap) {
+        (true, Some(r), Some(c)) if r < 0.0 => Some(c / -r * 60.0),
+        (true, _, _) => jf(data, "/life_time_s").map(|s| s / 60.0),
+        _ => None,
+    };
+    Some(BatteryCharge {
+        percent,
+        discharging,
+        minutes_left,
+    })
+}
+
 fn alerts(
     st: &State,
     cfg: &Config,
@@ -534,8 +566,8 @@ fn alerts(
                 "critical",
                 "storage",
                 tr!(
-                    "{sys_name} full in ±{} days",
-                    "{sys_name} penuh dalam ±{} hari",
+                    "{sys_name} full in about {} days",
+                    "{sys_name} penuh dalam sekitar {} hari",
                     fmt_num(days, 0)
                 ),
                 detail,
@@ -548,8 +580,8 @@ fn alerts(
                 "watch",
                 "storage",
                 tr!(
-                    "{sys_name} full in ±{} days",
-                    "{sys_name} penuh dalam ±{} hari",
+                    "{sys_name} full in about {} days",
+                    "{sys_name} penuh dalam sekitar {} hari",
                     fmt_num(days, 0)
                 ),
                 detail,
@@ -566,7 +598,7 @@ fn alerts(
             let gib = r as f64 / GIB;
             let detail = tr!(
                 "{} on host, {} really used. Compacting the VHDX returns the rest to C:.",
-                "{} di host, {} terpakai nyata. Compact VHDX mengembalikannya ke C:.",
+                "{} di host, {} terpakai nyata. Memadatkan VHDX mengembalikannya ke C:.",
                 fmt_bytes(ju(&d, "/host_bytes").unwrap_or(0) as f64),
                 fmt_bytes(ju(&d, "/used_bytes").unwrap_or(0) as f64)
             );
@@ -578,7 +610,7 @@ fn alerts(
                     "storage",
                     tr!(
                         "{name}: {} can be reclaimed",
-                        "{name}: {} bisa direklamasi",
+                        "{name}: {} bisa dibebaskan",
                         fmt_bytes(r as f64)
                     ),
                     detail,
@@ -592,7 +624,7 @@ fn alerts(
                     "storage",
                     tr!(
                         "{name}: {} can be reclaimed",
-                        "{name}: {} bisa direklamasi",
+                        "{name}: {} bisa dibebaskan",
                         fmt_bytes(r as f64)
                     ),
                     detail,
@@ -668,7 +700,7 @@ fn alerts(
                 ),
                 tr!(
                     "According to docker system df (unused images/containers/volumes/build cache).",
-                    "Menurut docker system df (images/containers/volumes/build cache tak terpakai)."
+                    "Menurut docker system df (image, container, volume dan build cache yang tak terpakai)."
                 ),
                 "docker system df",
             );
@@ -693,7 +725,7 @@ fn alerts(
                 "memory",
                 tr!(
                     "{host} memory down to {}%",
-                    "Memory {host} tinggal {}%",
+                    "Memori {host} tinggal {}%",
                     fmt_num(pct, 0)
                 ),
                 detail,
@@ -707,7 +739,7 @@ fn alerts(
                 "memory",
                 tr!(
                     "{host} memory down to {}%",
-                    "Memory {host} tinggal {}%",
+                    "Memori {host} tinggal {}%",
                     fmt_num(pct, 0)
                 ),
                 detail,
@@ -829,6 +861,53 @@ fn alerts(
             }
         }
     }
+    // Battery charge (only while running on battery)
+    if let Some(ch) = battery_charge(&st.battery.data) {
+        *signals += 1;
+        if ch.discharging {
+            let level = if ch.percent < t.battery_charge_pct_critical
+                || ch
+                    .minutes_left
+                    .is_some_and(|m| m < t.battery_minutes_left_critical)
+            {
+                Some("critical")
+            } else if ch.percent < t.battery_charge_pct_watch {
+                Some("watch")
+            } else {
+                None
+            };
+            if let Some(level) = level {
+                let detail = match ch.minutes_left {
+                    Some(m) => tr!(
+                        "On battery, about {} min left. Plug in the charger.",
+                        "Memakai baterai, sekitar {} menit lagi. Sambungkan pengisi daya.",
+                        fmt_num(m, 0)
+                    ),
+                    None => tr!(
+                        "On battery. Plug in the charger.",
+                        "Memakai baterai. Sambungkan pengisi daya."
+                    ),
+                };
+                push(
+                    &mut a,
+                    "battery-low",
+                    level,
+                    "battery",
+                    tr!(
+                        "Battery at {}%",
+                        "Baterai tinggal {}%",
+                        fmt_num(ch.percent, 0)
+                    ),
+                    detail,
+                    if mode.windows_host() {
+                        "GetSystemPowerStatus"
+                    } else {
+                        st.battery.source.as_str()
+                    },
+                );
+            }
+        }
+    }
     // SSD
     for d in st.disk_health.data["disks"]
         .as_array()
@@ -942,7 +1021,7 @@ fn alerts(
         ),
         (
             "Storage host",
-            tr!("Host storage", "Storage host"),
+            tr!("Host storage", "Penyimpanan host"),
             &st.host_storage,
         ),
         ("Baterai", tr!("Battery", "Baterai"), &st.battery),
@@ -972,33 +1051,35 @@ fn alerts(
     a
 }
 
+/// Level for a "lower is worse" metric, from the same thresholds as its alert.
+fn level_below(value: Option<f64>, critical: f64, watch: f64) -> &'static str {
+    match value {
+        Some(v) if v < critical => "critical",
+        Some(v) if v < watch => "watch",
+        Some(_) => "healthy",
+        None => "n/a",
+    }
+}
+
 fn bar(
     key: &str,
     label: &str,
     value: Option<f64>,
     target: f64,
+    level: &'static str,
     value_label: String,
-    target_label: String,
-    invert_good: bool,
 ) -> Value {
-    let score = value.map(|v| {
-        if invert_good {
-            (target / v.max(0.01) * 100.0).min(100.0)
-        } else {
-            (v / target * 100.0).min(100.0)
-        }
-    });
-    let level = match score {
-        Some(s) if s >= 100.0 => "healthy",
-        Some(s) if s >= 60.0 => "watch",
-        Some(_) => "critical",
-        None => "n/a",
-    };
+    let score = value.map(|v| (v / target * 100.0).min(100.0));
+    let target_label = tr!("target ≥{}%", "target ≥{}%", fmt_num(target, 0));
     json!({"key": key, "label": label, "value": value, "value_label": value_label, "target": target, "target_label": target_label, "score": score, "level": level})
 }
 
+/// Health bars. Each bar's level comes from the alert thresholds of the same
+/// metric, so the bar and its alert never disagree; the target is only a marker.
 fn health(st: &State, cfg: &Config, storage: &Value, memory: &Value) -> Vec<Value> {
     let tg = &cfg.targets;
+    let th = &cfg.thresholds;
+    let na = || tr!("n/a", "t/a");
     let c_pct = match (ju(storage, "/c/free"), ju(storage, "/c/total")) {
         (Some(f), Some(t)) if t > 0 => Some(f as f64 / t as f64 * 100.0),
         _ => None,
@@ -1020,25 +1101,27 @@ fn health(st: &State, cfg: &Config, storage: &Value, memory: &Value) -> Vec<Valu
     let mut v = vec![
         bar(
             "storage",
-            "Storage",
+            &tr!("Storage", "Penyimpanan"),
             c_pct,
             tg.storage_free_pct,
+            level_below(c_pct, th.disk_free_pct_critical, th.disk_free_pct_watch),
             c_pct
                 .map(|p| tr!("{}% free", "{}% bebas", fmt_num(p, 1)))
-                .unwrap_or_else(|| "—".into()),
-            format!("target ≥{}%", fmt_num(tg.storage_free_pct, 0)),
-            false,
+                .unwrap_or_else(na),
         ),
         bar(
             "memory",
-            "Memory",
+            &tr!("Memory", "Memori"),
             m_pct,
             tg.memory_available_pct,
+            level_below(
+                m_pct,
+                th.mem_available_pct_critical,
+                th.mem_available_pct_watch,
+            ),
             m_pct
                 .map(|p| tr!("{}% available", "{}% tersedia", fmt_num(p, 1)))
-                .unwrap_or_else(|| "—".into()),
-            format!("target ≥{}%", fmt_num(tg.memory_available_pct, 0)),
-            false,
+                .unwrap_or_else(na),
         ),
     ];
     if st.battery.data["present"] != false {
@@ -1047,14 +1130,94 @@ fn health(st: &State, cfg: &Config, storage: &Value, memory: &Value) -> Vec<Valu
             &tr!("Battery", "Baterai"),
             b_pct,
             tg.battery_health_pct,
+            level_below(
+                b_pct,
+                th.battery_health_pct_critical,
+                th.battery_health_pct_watch,
+            ),
             b_pct
                 .map(|p| tr!("{}% healthy", "{}% sehat", fmt_num(p, 1)))
-                .unwrap_or_else(|| "—".into()),
-            format!("target ≥{}%", fmt_num(tg.battery_health_pct, 0)),
-            false,
+                .unwrap_or_else(na),
         ));
     }
     v
+}
+
+/// Words for an alert that cleared, for the "Resolved: …" event.
+pub fn resolved_subject(id: &str) -> String {
+    if let Some(v) = id.strip_prefix("disk-free-") {
+        let name = if v.len() == 1 {
+            format!("{v}:")
+        } else {
+            v.to_string()
+        };
+        return tr!(
+            "free space on {name} back above its threshold",
+            "ruang bebas {name} kembali di atas ambang"
+        );
+    }
+    if let Some(n) = id.strip_prefix("reclaim-") {
+        return tr!(
+            "space to free in WSL {n} back under its threshold",
+            "ruang yang bisa dibebaskan di WSL {n} kembali di bawah ambang"
+        );
+    }
+    if let Some(n) = id.strip_prefix("virtual-headroom-") {
+        return tr!(
+            "WSL {n} can no longer outgrow the free space",
+            "WSL {n} tidak lagi bisa melebihi ruang bebas"
+        );
+    }
+    if let Some(m) = id.strip_prefix("module-") {
+        return tr!("{m} available again", "{m} tersedia lagi");
+    }
+    match id {
+        "disk-full-soon" => tr!(
+            "the disk is no longer projected to fill soon",
+            "disk tidak lagi diperkirakan cepat penuh"
+        ),
+        "stale-swap" => tr!(
+            "no unused swap files left",
+            "tidak ada lagi file swap tak terpakai"
+        ),
+        "docker-reclaim" => tr!(
+            "Docker space to free back under its threshold",
+            "ruang Docker yang bisa dibebaskan kembali di bawah ambang"
+        ),
+        "mem-low" => tr!(
+            "available memory back above its threshold",
+            "memori tersedia kembali di atas ambang"
+        ),
+        "commit-high" => tr!(
+            "commit charge back under its threshold",
+            "commit kembali di bawah ambang"
+        ),
+        "vm-cache" => tr!(
+            "WSL cache back under threshold",
+            "cache WSL kembali di bawah ambang"
+        ),
+        "wsl-swap" => tr!(
+            "WSL swap use back under its threshold",
+            "pemakaian swap WSL kembali di bawah ambang"
+        ),
+        "battery-low" => tr!(
+            "battery charging or above its threshold",
+            "baterai sedang diisi atau di atas ambang"
+        ),
+        "battery-health" => tr!(
+            "battery health back above its threshold",
+            "kesehatan baterai kembali di atas ambang"
+        ),
+        "ssd-critical" => tr!("SSD warning cleared", "peringatan SSD hilang"),
+        "ssd-wear" => tr!(
+            "SSD wear back under its threshold",
+            "keausan SSD kembali di bawah ambang"
+        ),
+        "ssd-temp" => tr!("SSD temperature back to normal", "suhu SSD kembali normal"),
+        "ssd-media" => tr!("no SSD media errors", "tidak ada error media SSD"),
+        "cpu-temp" => tr!("temperature back to normal", "suhu kembali normal"),
+        other => other.to_string(),
+    }
 }
 
 fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -> Value {
@@ -1082,7 +1245,7 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
             ) {
                 s.push_str(&tr!(
                     " WSL {} holds {} on the host but uses only {}; {} can be reclaimed.",
-                    " WSL {} menahan {} di host tetapi hanya memakai {}; {} bisa direklamasi.",
+                    " WSL {} menahan {} di host tetapi hanya memakai {}; {} bisa dibebaskan.",
                     d["name"].as_str().unwrap_or(""),
                     fmt_bytes(h as f64),
                     fmt_bytes(u as f64),
@@ -1110,7 +1273,7 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
     {
         lines.push(tr!(
             "Memory in use {} of {}; {} available.",
-            "Memory terpakai {} dari {}; tersedia {}.",
+            "Memori terpakai {} dari {}; tersedia {}.",
             fmt_bytes(used as f64),
             fmt_bytes(total as f64),
             fmt_bytes(ju(memory, "/host/available").unwrap_or(0) as f64)
@@ -1194,7 +1357,7 @@ mod tests {
         assert!(a.briefing["lines"][0]
             .as_str()
             .unwrap()
-            .contains("41,0 GiB bisa direklamasi"));
+            .contains("41,0 GiB bisa dibebaskan"));
     }
 
     #[test]
@@ -1237,6 +1400,98 @@ mod tests {
         assert_eq!(p["sparseVhd__section"], "experimental");
         assert_eq!(parse_wsl_size("8GB"), Some(8 * 1073741824));
         assert_eq!(parse_wsl_size("512MB"), Some(512 * 1048576));
+    }
+
+    fn battery_state(percent: u64, discharging: bool, rate_mw: i64, cap_mwh: u64) -> State {
+        let battery = Module::ok(
+            json!({"present": true, "percent": percent, "ac_online": !discharging,
+                "batteries": [{"design_mwh": 50000, "full_mwh": 45000,
+                    "status": {"charging": false, "discharging": discharging, "rate_mw": rate_mw, "capacity_mwh": cap_mwh}}]}),
+            "test",
+        );
+        State {
+            battery,
+            ..Default::default()
+        }
+    }
+
+    fn battery_low(st: &State) -> Option<&'static str> {
+        let a = analyze(
+            st,
+            &Config::default(),
+            &Extras::default(),
+            crate::platform::Mode::Linux,
+        );
+        a.alerts
+            .iter()
+            .find(|x| x.id == "battery-low")
+            .map(|x| x.level)
+    }
+
+    #[test]
+    fn battery_charge_alerts() {
+        crate::i18n::set("en");
+        // 7 % while discharging: critical.
+        assert_eq!(
+            battery_low(&battery_state(7, true, -20000, 3500)),
+            Some("critical")
+        );
+        // 12 % with ~60 min left: watch.
+        assert_eq!(
+            battery_low(&battery_state(12, true, -6000, 6000)),
+            Some("watch")
+        );
+        // 40 % but only ~5 min left at a high drain: critical.
+        assert_eq!(
+            battery_low(&battery_state(40, true, -240000, 20000)),
+            Some("critical")
+        );
+        // Low but charging / on AC: no alert.
+        assert_eq!(battery_low(&battery_state(7, false, 15000, 3500)), None);
+        // Plenty left: no alert.
+        assert_eq!(battery_low(&battery_state(80, true, -8000, 40000)), None);
+        let ch = battery_charge(&battery_state(12, true, -6000, 6000).battery.data).unwrap();
+        assert_eq!(ch.minutes_left, Some(60.0));
+    }
+
+    #[test]
+    fn health_levels_match_alert_levels() {
+        // 12 % available memory: mem-low is "watch", so the bar must be "watch" too
+        // (it used to be "critical" because it scored against the 25 % target).
+        let mut st = sample_state();
+        st.host_fast.data["memory"]["available"] = json!(32u64 * 1073741824 * 12 / 100);
+        let a = analyze(
+            &st,
+            &Config::default(),
+            &Extras::default(),
+            crate::platform::Mode::Wsl,
+        );
+        let alert = a.alerts.iter().find(|x| x.id == "mem-low").unwrap();
+        let bar = a.health.iter().find(|h| h["key"] == "memory").unwrap();
+        assert_eq!(alert.level, "watch");
+        assert_eq!(bar["level"], "watch");
+        let disk = a.health.iter().find(|h| h["key"] == "storage").unwrap();
+        assert_eq!(disk["level"], "critical", "0.8 % free < 5 %");
+    }
+
+    #[test]
+    fn resolved_text_is_readable() {
+        crate::i18n::set("en");
+        assert_eq!(
+            resolved_subject("vm-cache"),
+            "WSL cache back under threshold"
+        );
+        assert_eq!(
+            resolved_subject("disk-free-C"),
+            "free space on C: back above its threshold"
+        );
+        crate::i18n::set("id");
+        assert_eq!(
+            resolved_subject("vm-cache"),
+            "cache WSL kembali di bawah ambang"
+        );
+        assert_eq!(resolved_subject("something-new"), "something-new");
+        crate::i18n::set("en");
     }
 
     #[test]

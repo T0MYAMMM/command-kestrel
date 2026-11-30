@@ -237,7 +237,7 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "now": now_ms(),
         "version": env!("CARGO_PKG_VERSION"),
         "platform": ctx.mode.json(),
-        "settings": {"language": crate::i18n::lang()},
+        "settings": {"language": crate::i18n::lang(), "grace_seconds": ctx.cfg.actions.grace_seconds},
         "distro": st.distro_name,
         "collector": st.collector_self,
         "jobs": ctx.jobs(),
