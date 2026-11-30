@@ -73,6 +73,16 @@ impl Mode {
     }
 
     /// Name of the host OS for labels.
+    /// Mode name for text: "WSL", "Windows", "Linux", "macOS".
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Wsl => "WSL",
+            Mode::Windows => "Windows",
+            Mode::Linux => "Linux",
+            Mode::MacOs => "macOS",
+        }
+    }
+
     pub fn host_label(self) -> &'static str {
         match self {
             Mode::Wsl | Mode::Windows => "Windows",

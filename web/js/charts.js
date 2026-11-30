@@ -129,6 +129,17 @@ export function sparkline(values, { w = 70, h = 20, color = "var(--s1)", max } =
  * tooltips; kind picks the axis ("pct", "bytes", "temp"); label is the chart's
  * accessible name (its question).
  */
+/** Width of a 12 px axis label (measured once per text on a shared canvas). */
+const widths = new Map();
+function textWidth(txt) {
+  if (!widths.has(txt)) {
+    const c = (textWidth.ctx ||= document.createElement("canvas").getContext("2d"));
+    c.font = `12px ${getComputedStyle(document.body).fontFamily}`;
+    widths.set(txt, c.measureText(txt).width);
+  }
+  return widths.get(txt);
+}
+
 /** Same "HH:MM" clock in every language (id-ID would print "18.52"). */
 const clock = (s) => s.replace(/\b(\d{1,2})\.(\d{2})\b/g, "$1:$2");
 
@@ -142,15 +153,17 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
   }
   const W = Math.max(260, box.clientWidth || 600);
   const H = height;
-  const pad = { l: 8, r: 8, t: 12, b: 20 };
-  const xs = all.map((p) => p[0]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
   const sc = yScale(all.map((p) => p[1]), kind);
   const { y0, y1 } = sc;
+  // Y labels sit in a gutter left of the plot, so no line or dot can cross them.
+  const gutter = Math.ceil(Math.max(...sc.ticks.map((v) => textWidth(sc.label(v))))) + 10;
+  const pad = { l: gutter, r: 8, t: 10, b: 22 };
+  const xs = all.map((p) => p[0]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
   const X = (ts) => pad.l + ((ts - x0) / (x1 - x0 || 1)) * (W - pad.l - pad.r);
   const Y = (v) => pad.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - pad.t - pad.b);
   const grid = sc.ticks.map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/>
-    <text x="${pad.l}" y="${Y(v) - 4}" text-anchor="start">${esc(sc.label(v))}</text>`).join("");
+    <text x="${pad.l - 8}" y="${Y(v) + 4}" text-anchor="end">${esc(sc.label(v))}</text>`).join("");
   const tf = timeFmt || ((ts) => clock(new Date(ts).toLocaleString(locale(), (x1 - x0) > 2 * 86400e3 ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
   // Start, middle and end labels; drop repeats (a short history formats to the same minute).
   const xTicks = [];
@@ -221,7 +234,8 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
  * baseline. Every column carries its value when there are few columns.
  */
 export function columns(box, items, { height = 120, fmt = (v) => v, color = "var(--s1)", label = "" } = {}) {
-  if (!items.length) {
+  // One column says nothing about a trend: wait for two days of changes.
+  if (items.length < 2) {
     box.innerHTML = `<div class="empty-chart">${esc(t("chart.needDays"))}</div>`;
     return;
   }

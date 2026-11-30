@@ -1,7 +1,7 @@
 // App shell: tabs, polling (paused when the tab is hidden), notifications,
 // source tooltips, Review dialog, Undo toasts, command palette, language toggle.
 
-import { ago, bytes, duration, esc, greeting, hhmm, hhmmss, na, num } from "./fmt.js";
+import { ago, bytes, capFirst, duration, esc, greeting, hhmm, hhmmss, na, num, prose } from "./fmt.js";
 import { applyStatic, lang, levelClass, levelLabel, riskClass, riskLabel, setLang, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
 import * as views from "./views.js";
@@ -113,11 +113,50 @@ function renderTabs() {
   el._html = html;
   el.innerHTML = html;
   if (hadFocus) el.querySelector(`[data-tab="${hadFocus}"]`)?.focus();
+  // Badges change the tab widths: keep the active tab in view.
+  revealActiveTab(true);
 }
 
-function revealActiveTab() {
-  const b = document.querySelector(`#tabs [data-tab="${app.tab}"]`);
-  b?.scrollIntoView({ inline: "center", block: "nearest", behavior: app.reduced ? "auto" : "smooth" });
+/** Scroll the tab strip (only the strip, never the page) so the active tab is centred. */
+function revealActiveTab(instant = false) {
+  const strip = document.getElementById("tabs");
+  const b = strip.querySelector(`[data-tab="${app.tab}"]`);
+  if (b) strip.scrollTo({ left: b.offsetLeft - (strip.clientWidth - b.offsetWidth) / 2, behavior: instant || app.reduced ? "auto" : "smooth" });
+  setTimeout(tabCue, instant || app.reduced ? 0 : 350);
+}
+
+/** A tab strip that scrolls shows a fade and a chevron on the side with more tabs. */
+function tabCue() {
+  const strip = document.getElementById("tabs");
+  const nav = strip.parentElement;
+  // Tabs go to a row of their own when they do not fit beside the brand and the buttons.
+  const bar = nav.parentElement;
+  if (window.innerWidth > 980) {
+    bar.classList.remove("tabs-row");
+    const side = [...bar.children].filter((x) => x !== nav).reduce((a, x) => a + x.offsetWidth, 0) + 2 * 16;
+    bar.classList.toggle("tabs-row", strip.scrollWidth > bar.clientWidth - side);
+  } else bar.classList.remove("tabs-row");
+  const more = strip.scrollWidth - strip.clientWidth > 2;
+  nav.classList.toggle("more-l", more && strip.scrollLeft > 2);
+  nav.classList.toggle("more-r", more && strip.scrollLeft < strip.scrollWidth - strip.clientWidth - 2);
+}
+
+function bindTabCue() {
+  const strip = document.getElementById("tabs");
+  const nav = strip.parentElement;
+  for (const side of ["l", "r"]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `tab-cue ${side}`;
+    b.tabIndex = -1; // keyboard users move with the arrow keys
+    b.setAttribute("aria-hidden", "true");
+    b.title = t("tabs.more");
+    b.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>';
+    b.addEventListener("click", () => strip.scrollBy({ left: (side === "r" ? 1 : -1) * strip.clientWidth * 0.7, behavior: app.reduced ? "auto" : "smooth" }));
+    nav.appendChild(b);
+  }
+  strip.addEventListener("scroll", tabCue, { passive: true });
+  window.addEventListener("resize", tabCue);
 }
 
 function renderTitle() {
@@ -245,7 +284,16 @@ function renderBell(s) {
   btn.setAttribute("aria-label", unread.length ? `${t("nav.notifications")} (${unread.length})` : t("nav.notifications"));
   const panel = document.getElementById("notif");
   if (panel.hidden) return;
-  const items = important.slice(0, 12);
+  // Repeats of one alert (same title and level) fold into one row with
+  // "×N since HH:MM", so a flapping alert cannot fill the panel.
+  const groups = [];
+  for (const e of important) {
+    // Same alert id, or (older rows without one) the same title apart from its numbers.
+    const key = `${e.kind}|${e.ref || String(e.title).replace(/[\d.,]+/g, "#")}|${levelClass(e.level)}`;
+    const g = groups.find((x) => x.key === key);
+    if (g) { g.n++; g.first = e.ts; } else groups.push({ key, e, n: 1, first: e.ts });
+  }
+  const items = groups.slice(0, 12).map((g) => ({ ...g.e, n: g.n, first: g.first }));
   // Entries are past events: each shows when it happened and, while the alert
   // is still open, what it says now.
   const html = `<div class="sub-head"><span>${esc(t("notif.title"))} <span class="muted small" style="font-weight:400">${esc(t("notif.sub"))}</span></span><a href="#/log" id="notif-all">${esc(t("notif.seeLog"))}</a></div>
@@ -253,9 +301,10 @@ function renderBell(s) {
     ${items.length ? `<ul class="notif-list">${items.map((e) => {
       const l = levelClass(e.level);
       const live = e.kind === "alert" ? liveAlert(e, s) : null;
-      const now = live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${esc(t("notif.now", { title: live.title }))}</span>` : "";
+      const now = live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</span>` : "";
+      const rep = e.n > 1 ? `<span class="rep small"><span aria-hidden="true">${esc(t("notif.repeat", { n: e.n, time: hhmm(e.first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n: e.n, time: hhmm(e.first) }))}</span></span>` : "";
       return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}" data-go="${eventTab(e, s)}"><span class="d ${l}" aria-hidden="true">${statusIcon(l)}</span>
-      <span style="flex:1;min-width:0"><b>${esc(e.title)}</b>${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block">${esc(e.detail || "")}</span>${now}</span>
+      <span style="flex:1;min-width:0"><b>${prose(e.title)}</b>${rep}${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block">${prose(e.detail || "")}</span>${now}</span>
       <span class="muted small" style="white-space:nowrap;text-align:right">${hhmm(e.ts)}<br>${ago(e.ts)}</span></button></li>`;
     }).join("")}</ul>` : `<p class="muted small" style="margin:0">${esc(t("notif.empty"))}</p>`}`;
   if (panel._html === html) return;
@@ -416,28 +465,28 @@ export async function review(id) {
     plan.needs_admin ? `<span class="pill watch">${icon.shield} ${esc(t(winHost && !manual ? "review.admin" : "review.adminGeneric"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.noAdmin"))}</span>`,
     plan.needs_wsl_shutdown ? `<span class="pill critical">${icon.critical} ${esc(t("review.wslShutdown"))}</span>` : "",
     plan.reversible ? `<span class="pill healthy">${icon.undo} ${esc(t("review.reversible"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.irreversible"))}</span>`,
-    `<span class="pill ${riskClass(plan.risk)}">${statusIcon(riskClass(plan.risk))} ${esc(riskLabel(plan.risk))}</span>`,
+    `<span class="pill ${riskClass(plan.risk)}">${statusIcon(riskClass(plan.risk))} ${esc(capFirst(riskLabel(plan.risk)))}</span>`,
   ].join(" ");
   const html = `
     <div style="display:flex;align-items:flex-start;gap:12px">
-      <div style="flex:1;min-width:0"><h2 id="modal-title">${esc(plan.title)}</h2><div class="muted">${esc(plan.summary)}</div></div>
+      <div style="flex:1;min-width:0"><h2 id="modal-title">${prose(plan.title)}</h2><div class="muted">${prose(plan.summary)}</div></div>
       <button class="modal-x" type="button" data-close aria-label="${esc(t("review.close"))}">${icon.close}</button>
     </div>
     <div class="tags" style="margin-top:12px">${flags}</div>
     <dl class="kv">
-      <dt>${esc(t("review.estimate"))}</dt><dd><b>${esc(plan.est_label)}</b></dd>
-      <dt>${esc(t("review.impact"))}</dt><dd>${esc(plan.impact)}</dd>
-      <dt>${esc(t("review.risk"))}</dt><dd>${esc(plan.risk_detail)}</dd>
-      <dt>${esc(t("review.undo"))}</dt><dd>${esc(plan.undo)}</dd>
+      <dt>${esc(t("review.estimate"))}</dt><dd><b>${prose(plan.est_label)}</b></dd>
+      <dt>${esc(t("review.impact"))}</dt><dd>${prose(plan.impact)}</dd>
+      <dt>${esc(t("review.risk"))}</dt><dd>${prose(plan.risk_detail)}</dd>
+      <dt>${esc(t("review.undo"))}</dt><dd>${prose(plan.undo)}</dd>
     </dl>
-    ${plan.warning ? `<div class="crit-box">${icon.critical}<div>${esc(plan.warning)}</div></div>` : ""}
+    ${plan.warning ? `<div class="crit-box">${icon.critical}<div>${prose(plan.warning)}</div></div>` : ""}
     <h3 class="sub-head">${esc(t(manual ? "review.steps" : "review.command"))}</h3>
     <pre class="code${manual ? " steps" : ""}">${esc(plan.command)}</pre>
     ${script ? `<details style="margin-top:10px"><summary class="small">${esc(t(winHost ? "review.scriptPs" : "review.script"))}</summary><pre class="code" style="margin-top:8px">${esc(script)}</pre></details>` : ""}
     ${plan.needs_wsl_shutdown ? `<div class="crit-box">${icon.critical}<div><b>${esc(t("review.wslWarnTitle"))}</b>${esc(t("review.wslWarn"))}
       <label style="display:flex;gap:8px;margin-top:8px;align-items:center"><input type="checkbox" id="ack"> ${esc(t("review.ack"))}</label></div></div>` : ""}
     ${plan.needs_admin && !manual ? `<div class="warn-box">${icon.shield}<div>${esc(t(winHost ? "review.uac" : "review.adminPrompt"))}</div></div>` : ""}
-    ${!plan.available ? `<div class="${manual ? "state" : "warn-box"}">${icon.info}<div>${esc(plan.unavailable_reason || t("review.unavailable"))}</div></div>` : ""}
+    ${!plan.available ? `<div class="${manual ? "state" : "warn-box"}">${icon.info}<div>${prose(plan.unavailable_reason || t("review.unavailable"))}</div></div>` : ""}
     <div class="modal-foot">
       ${manual ? `<span style="flex:1 1 220px"></span>` : `<span class="muted small" style="flex:1 1 220px">${esc(t("review.grace", { n: grace }))}</span>`}
       <button class="btn${manual ? " dark" : ""}" type="button" data-close>${esc(t("review.cancel"))}</button>
@@ -666,6 +715,7 @@ function boot() {
   window.addEventListener("resize", () => { clearTimeout(app._rz); app._rz = setTimeout(() => { views.onResize(); revealActiveTab(); }, 200); });
   setInterval(renderLive, 5000);
   bindSourceTips();
+  bindTabCue();
   go(location.hash.replace("#/", "") || "command");
   poll();
 }

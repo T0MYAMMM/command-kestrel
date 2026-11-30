@@ -79,6 +79,26 @@ Battery alerts (thresholds in `[thresholds]` of `config/kestrel.toml`):
 left come from capacity / rate when the rate is negative, else from the OS
 estimate (`GetSystemPowerStatus.BatteryLifeTime`, sysfs, IOKit).
 
+## Alert hysteresis
+
+Alerts that follow a fast-moving reading do not flap between "raised" and
+"Resolved" (thresholds in `[thresholds]`):
+
+| Alert ids | Raised | Resolved |
+|---|---|---|
+| `cpu-temp` | hottest zone ≥ `cpu_temp_c_watch` (90 °C) | once open, it stays while the CPU is within `cpu_temp_resolve_margin_c` (5 °C) of the threshold; resolved after it has been below threshold − margin for `alert_resolve_minutes` (10) |
+| `mem-low`, `commit-high`, `vm-cache`, `wsl-swap` | as their thresholds say | after the condition has been clear for `alert_resolve_minutes` (10) |
+| all others | as their thresholds say | at the next check (every 30 s) |
+
+An alert that comes back inside its window is the same open alert: no new
+"raised" event, no "Resolved" event. The live "Needs attention" list shows the
+condition as it is now. The notifications panel also folds repeats of one alert
+into a single row ("×4 since 19:02").
+
+`history_hours` (how much history exists, used by the free-space projection and
+the memory-limit advice) is the time since the oldest stored reading. It is
+computed when the daemon starts, so the first page after a restart already has it.
+
 ## Health bars
 
 The health bars (storage free %, memory available %, battery health %) take

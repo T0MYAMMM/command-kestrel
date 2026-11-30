@@ -53,6 +53,11 @@ disk_full_days_critical = 3
 disk_full_days_watch = 14
 docker_reclaimable_gib_watch = 5
 stale_swap_gib_info = 1
+# Hysteresis: an open temperature alert stays until the CPU is this many °C under
+# cpu_temp_c_watch; temperature and memory/cache alerts resolve only after their
+# condition has been clear for alert_resolve_minutes (no "Resolved" flood).
+cpu_temp_resolve_margin_c = 5
+alert_resolve_minutes = 10
 
 [targets]              # where the health bars put their target marker
 storage_free_pct = 20

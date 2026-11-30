@@ -145,8 +145,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             risk: "medium",
             risk_detail: tr!(
-                "Disk contents are not changed; only empty blocks are returned. Main risk: unsaved work in WSL is lost at shutdown.",
-                "Isi disk tidak diubah; hanya blok kosong dikembalikan. Risiko utama: pekerjaan yang belum disimpan di WSL hilang saat shutdown."
+                "Disk contents are not changed; only empty blocks are returned. Main risk: unsaved work in WSL is lost when WSL stops.",
+                "Isi disk tidak diubah; hanya blok kosong dikembalikan. Risiko utama: pekerjaan yang belum disimpan di WSL hilang saat WSL dimatikan."
             ),
             reversible: false,
             undo: tr!(
@@ -394,10 +394,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             v.push(Plan {
                 id: "cache-clean".into(),
                 kind: Kind::CacheClean { tools },
-                title: tr!("Clean package-manager caches", "Bersihkan cache package manager"),
+                title: tr!("Clean package-manager caches", "Bersihkan cache pengelola paket"),
                 summary: tr!(
                     "Download caches that package managers rebuild on demand.",
-                    "Cache unduhan yang dibuat ulang package manager saat dibutuhkan."
+                    "Cache unduhan yang dibuat ulang oleh pengelola paket saat dibutuhkan."
                 ),
                 est_bytes: Some(est),
                 est_label: tr!(
@@ -483,8 +483,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 "Kembalikan memori WSL yang menganggur ke Windows"
             ),
             summary: tr!(
-                "Turns on automatic memory return in .wslconfig, so WSL gives its cache back when it is idle.",
-                "Menyalakan pengembalian memori otomatis di .wslconfig, agar WSL mengembalikan cache-nya saat menganggur."
+                "Turns on automatic memory return in WSL's settings (.wslconfig), so WSL gives its cache back when it is idle.",
+                "Menyalakan pengembalian memori otomatis di pengaturan WSL (.wslconfig), agar WSL mengembalikan cache-nya saat menganggur."
             ),
             est_bytes: Some(held),
             est_label: tr!(
@@ -507,8 +507,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             reversible: true,
             undo: tr!(
-                "Undo restores .wslconfig from the backup.",
-                "Kembalikan memulihkan .wslconfig dari cadangan."
+                "Undo restores WSL's settings (.wslconfig) from the backup.",
+                "Kembalikan memulihkan pengaturan WSL (.wslconfig) dari cadangan."
             ),
             needs_admin: false,
             needs_wsl_shutdown: false,
@@ -528,8 +528,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     id: "wslconfig-memory".into(),
                     kind: Kind::WslconfigSet { key: "memory".into(), value: format!("{cap}GB") },
                     title: tr!(
-                        "Cap WSL memory at {cap} GB",
-                        "Batasi memori WSL di {cap} GB"
+                        "Cap WSL memory at {cap} GiB",
+                        "Batasi memori WSL di {cap} GiB"
                     ),
                     summary: tr!(
                         "WSL's real use peaks around {} of its {} limit.",
@@ -549,17 +549,17 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     ),
                     impact: tr!(
                         "Takes effect after a WSL restart. Heavy loads (large builds, Docker) can hit OOM if they exceed the limit.",
-                        "Berlaku setelah WSL restart. Beban berat (build besar, Docker) bisa kena OOM bila melebihi batas."
+                        "Berlaku setelah WSL dimulai ulang. Beban berat (build besar, Docker) bisa kehabisan memori (OOM) bila melebihi batas."
                     ),
                     risk: "medium",
                     risk_detail: tr!(
-                        "Limit = P95 × 1.3, rounded up, at least 4 GB.",
-                        "Batas = P95 × 1,3, dibulatkan ke atas, minimal 4 GB."
+                        "Limit = P95 × 1.3, rounded up, at least 4 GiB.",
+                        "Batas = P95 × 1,3, dibulatkan ke atas, minimal 4 GiB."
                     ),
                     reversible: true,
                     undo: tr!(
-                        "Undo restores .wslconfig from the backup.",
-                        "Kembalikan memulihkan .wslconfig dari cadangan."
+                        "Undo restores WSL's settings (.wslconfig) from the backup.",
+                        "Kembalikan memulihkan pengaturan WSL (.wslconfig) dari cadangan."
                     ),
                     needs_admin: false,
                     needs_wsl_shutdown: false,
@@ -637,12 +637,12 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 None => tr!("depends on the size you pick", "tergantung ukuran yang dipilih"),
             },
             command: tr!(
-                "1. Press Win+R and run SystemPropertiesPerformance.exe\n2. Open Advanced, then Virtual memory: Change\n3. Untick 'Automatically manage paging file size', select {sys}\n4. Choose Custom size, enter a smaller maximum, press Set, then OK\n5. Restart Windows",
-                "1. Tekan Win+R lalu jalankan SystemPropertiesPerformance.exe\n2. Buka Advanced, lalu Virtual memory: Change\n3. Hilangkan centang 'Automatically manage paging file size', pilih {sys}\n4. Pilih Custom size, isi maksimum yang lebih kecil, tekan Set, lalu OK\n5. Restart Windows"
+                "1. Press Win+R and run SystemPropertiesPerformance.exe\n2. Open the \"Advanced\" tab, then under \"Virtual memory\" press \"Change\"\n3. Untick \"Automatically manage paging file size\", select {sys}\n4. Choose \"Custom size\", enter a smaller maximum, press \"Set\", then \"OK\"\n5. Restart Windows",
+                "1. Tekan Win+R lalu jalankan SystemPropertiesPerformance.exe\n2. Buka tab \"Advanced\" (label Windows), lalu di \"Virtual memory\" tekan \"Change\"\n3. Hilangkan centang \"Automatically manage paging file size\", pilih {sys}\n4. Pilih \"Custom size\", isi maksimum yang lebih kecil, tekan \"Set\", lalu \"OK\"\n5. Mulai ulang Windows\n(Teks dalam tanda kutip adalah label Windows apa adanya; di Windows berbahasa Indonesia namanya bisa berbeda.)"
             ),
             impact: tr!(
                 "Needs admin and a Windows restart. A pagefile that is too small can make apps fail when memory runs short.",
-                "Butuh admin dan restart Windows. Pagefile yang terlalu kecil bisa membuat aplikasi gagal saat memori kurang."
+                "Butuh admin dan Windows harus dimulai ulang. Pagefile yang terlalu kecil bisa membuat aplikasi gagal saat memori kurang."
             ),
             risk: "medium",
             risk_detail: tr!(
@@ -653,8 +653,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             reversible: true,
             undo: tr!(
-                "Set it back to 'System managed size'.",
-                "Atur kembali ke 'System managed size'."
+                "Set it back to \"System managed size\" (Windows' own label).",
+                "Atur kembali ke \"System managed size\" (label Windows)."
             ),
             needs_admin: true,
             needs_wsl_shutdown: false,
@@ -769,7 +769,10 @@ pub fn undo(ctx: &Ctx, run_id: i64) -> Result<String, String> {
 }
 
 fn wslconfig_unknown() -> String {
-    tr!(".wslconfig path unknown", "path .wslconfig tidak diketahui")
+    tr!(
+        "Location of WSL's settings (.wslconfig) unknown",
+        "Lokasi pengaturan WSL (.wslconfig) tidak diketahui"
+    )
 }
 
 fn wslconfig_wsl_path(ctx: &Ctx) -> Option<String> {

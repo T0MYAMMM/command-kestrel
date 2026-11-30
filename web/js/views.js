@@ -6,7 +6,7 @@
 
 import { app, api, feat, go, graceSeconds, hostName, moduleTab, platform, review, startJob, undoRun, unixScanLabel } from "./app.js";
 import { bindTips, columns, gauge, lineChart, segbar, sparkline, SERIES } from "./charts.js";
-import { ago, bytes, bytesParts, dateShort, duration, esc, GIB, hhmm, inFuture, na, num, pct, src } from "./fmt.js";
+import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, GIB, hhmm, inFuture, na, num, pct, prose, src } from "./fmt.js";
 import { calloutText, renderHero } from "./hero.js";
 import { levelClass, levelLabel, locale, riskClass, riskLabel, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
@@ -107,14 +107,24 @@ function levelOf(s, ids) {
 
 // Platform helpers.
 const winHost = (s) => hostName(s) === "Windows";
-const sysName = (s) => s.storage?.system_volume_name || "C:";
+/** System volume as data ("C:", "/"): for API strings and ids. */
+const sysRaw = (s) => s.storage?.system_volume_name || "C:";
+/** System volume inside a sentence: "C:", or "the system disk (/)" where there is no letter. */
+const sysName = (s) => (s.storage?.c?.letter || /^[A-Z]:$/.test(sysRaw(s)) ? sysRaw(s) : t("disk.sysRef", { name: sysRaw(s) }));
+/** System volume as a heading: "C:", "System disk (/)". */
+const sysHead = (s) => (s.storage?.c?.letter || /^[A-Z]:$/.test(sysRaw(s)) ? sysRaw(s) : t("disk.sysTitle", { name: sysRaw(s) }));
 /** Alert id of the system volume's free-space rule ("disk-free-C", "disk-free-root"). */
 const diskAlert = (s) => `disk-free-${s.storage?.c?.letter || s.storage?.c?.id || "C"}`;
-const diskApi = (s) => (winHost(s) ? `GetDiskFreeSpaceExW(${sysName(s)}\\)` : `statvfs(${sysName(s)})`);
-const diskTitle = (s) => (s.storage?.c?.letter ? t("disk.letter", { name: sysName(s) }) : t("disk.system"));
+const diskApi = (s) => (winHost(s) ? `GetDiskFreeSpaceExW(${sysRaw(s)}\\)` : `statvfs(${sysRaw(s)})`);
+const diskTitle = (s) => (s.storage?.c?.letter ? t("disk.letter", { name: sysRaw(s) }) : t("disk.sysTitle", { name: sysRaw(s) }));
 const volName = (v) => (v.letter ? `${v.letter}:` : v.mount || v.label || v.id || "?");
-const isSystemVol = (s, v) => v.system === true || (!!v.letter && `${v.letter}:` === sysName(s));
-const consumerLabel = (s, c) => (c.kind === "windows" || c.kind === "host" ? t("hero.rest", { name: sysName(s) }) : c.label);
+const isSystemVol = (s, v) => v.system === true || (!!v.letter && `${v.letter}:` === sysRaw(s));
+/** Consumer name; the host block is "everything else", or "used space" when it is the only block. */
+const consumerLabel = (s, c) => {
+  if (c.kind !== "windows" && c.kind !== "host") return c.label;
+  const alone = (s.storage?.consumers || []).filter((x) => x.bytes > 0).length === 1;
+  return t(alone ? "hero.used" : "hero.rest", { name: sysName(s) });
+};
 const kindLabel = (k) => (["alert", "action", "scan", "system"].includes(k) ? t(`kind.${k}`) : k);
 // Recommendations whose estimate is disk space on the system volume.
 const DISK_PLANS = ["CompactVhdx", "DeleteStaleSwap", "CacheClean", "CleanerAuto", "HiberfilOff"];
@@ -219,7 +229,7 @@ export function render(tab, s) {
   if (root.getAttribute("aria-busy")) { root.innerHTML = ""; root._html = null; root.removeAttribute("aria-busy"); }
   ({ command, storage, memory, processes, battery, actions, log })[tab]?.(s, root);
   const p = platform(s);
-  document.getElementById("machine-chip").textContent = [p.host, p.guest, s.distro, p.arch].filter(Boolean).join(" · ");
+  document.getElementById("machine-chip").textContent = [p.host, p.guest, s.distro, archName(p.arch)].filter(Boolean).join(" · ");
 }
 
 /** Draw a history chart once per range/key (not on every poll). */
@@ -233,7 +243,7 @@ function histChart(el, keys, series, opts) {
     el.innerHTML = `<div class="empty-chart">${esc(opts.emptyText)}</div>`;
     return;
   }
-  loadHistory(keys).then((data) => {
+  return loadHistory(keys).then((data) => {
     const ser = series.map((x, i) => ({ name: x.name, color: x.color || SERIES[i], points: (data[x.key] || []).map((p) => [p[0], x.map ? x.map(p[1]) : p[1]]) }));
     lineChart(el, ser, opts);
   });
@@ -250,6 +260,7 @@ function command(s, root) {
         <div class="hero-left"><div class="panel" id="cc-brief"></div></div>
         <div class="hero-mid"><div class="hero-scene" id="cc-scene"></div><ol class="hero-legend" id="cc-legend" aria-label="${esc(t("hero.legend"))}"></ol></div>
         <div class="hero-right"><div class="panel" id="cc-gauge"></div></div>
+        <div class="hero-health"><div class="panel" id="cc-health"></div></div>
       </div></section>
       <div class="grid row-2"><div class="stack" id="cc-left"><div class="card" id="cc-approvals"></div></div>
         <div class="stack" id="cc-right"><div class="card" id="cc-trend"></div><div class="card" id="cc-maint"></div></div></div>
@@ -258,6 +269,8 @@ function command(s, root) {
   ccBrief(s, $("#cc-brief"));
   ccScene(s, $("#cc-scene"));
   ccGauge(s, $("#cc-gauge"));
+  ccHealth(s, $("#cc-health"));
+  balanceHero();
   ccApprovals(s, $("#cc-approvals"));
   ccTrend(s, $("#cc-trend"));
   ccMaint(s, $("#cc-maint"));
@@ -293,18 +306,47 @@ function ccBrief(s, el) {
   const more = s.alerts.length - shown.length;
   // The last line says what to do first and links to where it is done.
   const lines = b.lines.map((l, i) => (next && i === b.lines.length - 1
-    ? `<p class="next-step ${levelClass(next.level)}"><a href="#/${nextTab(next)}">${esc(l)}</a></p>`
-    : `<p>${esc(l)}</p>`)).join("");
+    ? `<p class="next-step ${levelClass(next.level)}"><a href="#/${nextTab(next)}">${prose(l)}</a></p>`
+    : `<p>${prose(l)}</p>`)).join("");
   setHTML(el, `
     <div class="card-head" style="margin-bottom:0"><h2 class="brief-title">${esc(t("cc.briefing"))}</h2><span class="spacer"></span>${infoBtn(t("cc.briefTip"))}</div>
     <div class="brief-text">${lines}</div>
     <h3 class="sub-head"><span>${esc(t("cc.attention"))}${s.alerts.length ? ` <span class="muted small" style="font-weight:400">(${s.alerts.length})</span>` : ""}</span>${s.alerts.length ? `<a href="#/actions">${esc(t("tab.actions"))}</a>` : ""}</h3>
-    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${esc(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span data-label="${esc(a.title)}" ${src(a.source, s.now)}>${esc(a.detail)}</span></span></a></li>`).join("")}</ul>
+    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${prose(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span data-label="${esc(a.title)}" ${src(a.source, s.now)}>${prose(a.detail)}</span></span></a></li>`).join("")}</ul>
       ${more > 0 ? `<p class="small" style="margin:8px 0 0"><a href="#/log">${esc(t("common.more", { n: more }))}</a></p>` : ""}`
       : `<div class="attn healthy"><span class="ic" aria-hidden="true">${icon.healthy}</span><span class="txt"><b>${esc(t("cc.allClear"))}</b>${esc(t("cc.allClearSub"))}</span></div>`}
-    <h3 class="sub-head" style="margin-top:14px"><span>${esc(t("cc.health"))}</span></h3>
-    ${healthBars(s)}
     <div class="brief-meta">${esc(t("cc.briefMeta", { time: b.time, n: b.signals }))}</div>`);
+}
+
+/**
+ * Health bars in their own panel: beside the briefing's column under the
+ * memory gauge on wide screens, so the hero's columns end level.
+ */
+function ccHealth(s, el) {
+  setHTML(el, `<h2 class="brief-title">${esc(t("cc.health"))}</h2><div class="hbars">${healthBars(s)}</div>`);
+}
+
+/** Height of the health panel's own content (it is stretched to fill its cell). */
+function healthNatural(el) {
+  const kids = [el.querySelector(".brief-title"), ...el.querySelectorAll(".hbar")].filter(Boolean);
+  const cs = getComputedStyle(el);
+  return kids.reduce((a, k) => a + k.offsetHeight + (parseFloat(getComputedStyle(k).marginTop) || 0) + (parseFloat(getComputedStyle(k).marginBottom) || 0), 0)
+    + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2;
+}
+
+/**
+ * Wide screens: the health panel goes under the briefing or under the memory
+ * gauge, whichever leaves the two side columns closer in height (R1).
+ */
+function balanceHero() {
+  const hero = $("#cc-hero .hero");
+  if (!hero) return;
+  if (window.innerWidth <= 1240) return hero.classList.remove("health-left");
+  const gap = parseFloat(getComputedStyle(hero).rowGap) || 16;
+  const left = $("#cc-brief").offsetHeight, right = $("#cc-gauge").offsetHeight, health = healthNatural($("#cc-health"));
+  const underGauge = Math.abs(left - (right + gap + health));
+  const underBrief = Math.abs(left + gap + health - right);
+  hero.classList.toggle("health-left", underBrief < underGauge);
 }
 
 function heroConsumers(s) {
@@ -331,7 +373,7 @@ function ccScene(s, el) {
   const levels = { disk: levelOf(s, [diskAlert(s), "disk-full-soon"]), docker: levelOf(s, ["docker-reclaim"]) };
   for (const d of s.storage.distros) levels[`wsl:${d.name}`] = levelOf(s, [`reclaim-${d.name}`, `virtual-headroom-${d.name}`]);
   levels.swap = levelOf(s, ["stale-swap"]);
-  const sub = t("hero.freeSub", { free: bytes(c.free), pct: pct((c.free / c.total) * 100) }) + (c.letter ? "" : ` · ${sysName(s)}`);
+  const sub = t("hero.freeSub", { free: bytes(c.free), pct: pct((c.free / c.total) * 100) });
   renderHero(el, { total: c.total, consumers: heroConsumers(s), levels, diskLabel: diskTitle(s), diskSub: sub, diskName: sysName(s) }, () => go("storage"), $("#cc-legend"));
 }
 
@@ -370,20 +412,24 @@ function ccGauge(s, el) {
   // The legend matches the gauge segments; "free" is said once, in the caption.
   const stats = gaugeSegs(s).map((g) => [`${swatch(g.color)}${esc(g.name)}`, bytes(g.value), g.source, g.name]);
   const free = t("mem.freeOf", { free: bytes(w.available), total: bytes(w.total), pct: pct((w.available / w.total) * 100, 0) });
+  // Gauge, its 0 / total scale and the caption form one block, so they stay
+  // together at every width; the legend sits beside it (or under it).
   setHTML(el, `
     <div class="card-head" style="margin-bottom:4px">${titleLink("memory", t("mem.now"), "h2", "brief-title")}<span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip", { host: hostName(s) }))}</div>
-    <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}
-      <div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${n}</div><div class="unit">${esc(t("mem.usedOf", { unit: u, total: bytes(w.total) }))}</div></div>
+    <div class="gauge-body"><div class="gauge-block">
+      <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}
+        <div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${n}</div><div class="unit">${esc(t("mem.usedOf", { unit: u, total: bytes(w.total) }))}</div></div>
+      </div>
+      <div class="gauge-scale" aria-hidden="true"><span>0</span><span>${esc(bytes(w.total))}</span></div>
+      <div class="small gauge-cap">${swatch("var(--s4)")} <span ${src(w.source, m.ts)}>${esc(free)}</span></div>
     </div>
-    <div class="gauge-scale" aria-hidden="true"><span>0</span><span>${esc(bytes(w.total))}</span></div>
-    <div class="small gauge-cap" style="text-align:center;margin-top:8px;color:var(--ink-2)">${swatch("var(--s4)")} <span ${src(w.source, m.ts)}>${esc(free)}</span></div>
     <div class="mini-stats" style="grid-template-columns:repeat(${stats.length},minmax(0,1fr))">
       ${stats.map(([k, v, source, name]) => `<div><div class="k">${k}</div><div class="v" data-label="${esc(name)}" ${src(source, m.ts)}>${v}</div></div>`).join("")}
-    </div>`);
+    </div></div>`);
 }
 
 /** The plan's own warning (why the risk is high), shown on the card itself. */
-const warnLine = (r) => (r.warning ? `<div class="small plan-warn">${icon.critical}<span>${esc(r.warning)}</span></div>` : "");
+const warnLine = (r) => (r.warning ? `<div class="small plan-warn">${icon.critical}<span>${prose(r.warning)}</span></div>` : "");
 const planIcon = (r) => (r.id.startsWith("compact") ? icon.disk : r.id.startsWith("wslconfig") ? icon.chip : r.id.startsWith("docker") ? icon.docker : icon.doc);
 
 /**
@@ -398,17 +444,19 @@ function fixRow(s, r, { top = false, primary = false, summary = false, biggest =
     biggest ? `<span class="tag">${esc(t("ap.biggest"))}</span>` : "",
     r.manual ? `<span class="tag">${esc(t("ac.manual"))}</span>` : "",
     r.needs_wsl_shutdown ? pill("critical", t("ap.stopsWsl")) : "",
-    r.needs_admin ? pill("watch", t(winHost(s) && !r.manual ? "ap.adminUac" : "ap.adminTag")) : "",
+    // Same chip for every fix that needs admin rights (manual steps included).
+    r.needs_admin ? pill("watch", t(winHost(s) ? "ap.adminUac" : "ap.adminTag")) : "",
   ].filter(Boolean).join("");
-  const meta = [r.est_label, riskLabel(r.risk), t(r.reversible ? "ac.reversible" : "ac.irreversible")].filter(Boolean).join(" · ");
+  // One meta line, starting with a capital like every other line.
+  const meta = capFirst([r.est_label, riskLabel(r.risk), t(r.reversible ? "ac.reversible" : "ac.irreversible")].filter(Boolean).join(" · "));
   const held = !r.available && !r.manual ? `<div class="small muted fix-held">${icon.info}<span>${esc(r.unavailable_reason || t("review.unavailable"))}</span></div>` : "";
   const label = t(r.manual ? "ac.howTo" : "common.review");
   return `<article class="fix${top ? " top" : ""}">
     <div class="thumb" aria-hidden="true">${planIcon(r)}</div>
     <div class="fix-body">
-      <div class="fix-title"><${heading} class="title">${esc(r.title)}</${heading}>${chips ? `<span class="tags">${chips}</span>` : ""}</div>
-      ${summary ? `<div class="small muted">${esc(r.summary)}</div>` : ""}
-      <div class="small fix-meta">${esc(meta)}</div>${warnLine(r)}${held}
+      <div class="fix-title"><${heading} class="title">${prose(r.title)}</${heading}>${chips ? `<span class="tags">${chips}</span>` : ""}</div>
+      ${summary ? `<div class="small muted">${prose(r.summary)}</div>` : ""}
+      <div class="small fix-meta">${prose(meta)}</div>${warnLine(r)}${held}
     </div>
     <button class="btn sm${primary ? " dark" : ""}" type="button" data-review="${esc(r.id)}" aria-label="${esc(`${label}: ${r.title}`)}">${esc(label)}</button>
   </article>`;
@@ -425,9 +473,10 @@ function ccApprovals(s, el) {
   const top = sized.length ? sized.reduce((a, b) => (b.est_bytes > a.est_bytes ? b : a)) : avail[0];
   const rest = avail.filter((r) => r !== top);
   const name = sysName(s);
+  const held = recs.length - avail.length;
   const sub = s.reclaim_estimate && diskPlans(s).length
     ? t("ap.subFree", { ready: avail.length, v: bytes(s.reclaim_estimate), name })
-    : t("ap.sub", { ready: avail.length, held: recs.length - avail.length });
+    : held ? t("ap.sub", { ready: avail.length, held }) : t("ap.subReady", { ready: avail.length });
   setHTML(el, `
     <div class="card-head">${titleLink("actions", t("ap.title"))}${infoBtn(t("kpi.reclaimSrc"))}<span class="spacer"></span><span class="card-sub" ${s.reclaim_estimate ? src(t("kpi.reclaimSrc"), s.storage.ts) : ""}>${esc(sub)}</span></div>
     ${top ? `<div class="fix-list">${fixRow(s, top, { top: true, primary: true, summary: true, biggest: !!top.est_bytes && sized.length > 1 })}${rest.slice(0, SHOWN_FIXES).map((r) => fixRow(s, r)).join("")}</div>`
@@ -437,7 +486,6 @@ function ccApprovals(s, el) {
 }
 
 function ccTrend(s, el) {
-  const c = s.storage.c || {};
   const name = sysName(s);
   const ex = s.extras || {};
   const enough = ex.history_hours >= 6;
@@ -449,8 +497,11 @@ function ccTrend(s, el) {
   }
   $("#cc-trend-title").innerHTML = `<a href="#/storage">${esc(title)}</a>`;
   const lvl = levelOf(s, ["disk-full-soon"]);
-  setHTML($("#cc-trend-proj"), `${ex.disk_full_days != null ? pill(lvl === "healthy" ? "info" : lvl, proj) : `<span class="muted">${esc(proj)}</span>`}${c.total ? ` <span class="muted">· ${esc(t("common.free", { v: bytes(c.free) }))}</span>` : ""}`);
-  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough });
+  // The free figure is on the drawing above; this line only says where it is heading.
+  setHTML($("#cc-trend-proj"), ex.disk_full_days != null ? pill(lvl === "healthy" ? "info" : lvl, proj) : `<span class="muted">${esc(proj)}</span>`);
+  // The chart loads after the first render; place Recent activity again once it is drawn.
+  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough })
+    ?.then(() => { if (app.tab === "command" && app.state) ccActivity(app.state, $("#cc-activity"), placeActivity()); });
 }
 
 /** Height of an element's content, measured top-down (independent of grid stretching). */
@@ -490,9 +541,9 @@ function placeActivity() {
 function ccActivity(s, el, rows = 8) {
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
-    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
-    ${s.events.slice(0, rows).map((e) => `<tr><td class="muted" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td>${esc(kindLabel(e.kind))}</td>
-      <td><div style="font-weight:500">${esc(e.title)}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${esc(e.detail || "")}</div></td><td>${pill(e.level)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">${esc(t("act.empty"))}</td></tr>`}
+    <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
+    ${s.events.slice(0, rows).map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${prose(e.detail || "")}</div></td><td class="s-val">${pill(e.level)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
     </tbody></table></div>`);
 }
 
@@ -508,7 +559,9 @@ function ccMaint(s, el) {
       const last = task.running ? t("mt.running") : task.last_run ? t("mt.last", { ago: ago(task.last_run), status: stLabel(task.status || "") }) : t("mt.never");
       const next = task.automatic ? t("mt.auto") : task.every_hours ? t("mt.next", { when: inFuture(task.next_run) }) : t("mt.manual");
       const tile = `${d.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}`;
-      return `<div class="maint"><div class="date ${d.toDateString() === today ? "today" : ""}" title="${esc(t("mt.tile", { date: tile }))}"><span class="sr-only">${esc(t("mt.tile", { date: tile }))}</span><span aria-hidden="true">${esc(t("mt.nextShort"))}</span><b aria-hidden="true">${d.getDate()}</b></div>
+      // A calendar tile for the next run: month over day ("Dec / 1"), dark when it is today.
+      const month = d.toLocaleDateString(locale(), { month: "short" }).replace(/\.$/, "");
+      return `<div class="maint"><div class="date ${d.toDateString() === today ? "today" : ""}" title="${esc(t("mt.tile", { date: tile }))}"><span class="sr-only">${esc(t("mt.tile", { date: tile }))}</span><span aria-hidden="true">${esc(month)}</span><b aria-hidden="true">${d.getDate()}</b></div>
         <div class="body"><b>${esc(task.label)}</b><span class="muted small">${esc(`${last} · ${next}`)}</span></div>
         ${task.task !== "rollup" ? `<button class="btn sm" type="button" data-job="${esc(task.task)}" data-label="${esc(task.label)}" ${task.running ? "disabled" : ""} aria-label="${esc(`${t(task.running ? "common.running" : "common.runNow")}: ${task.label}`)}">${esc(t(task.running ? "common.running" : "common.runNow"))}</button>` : ""}</div>`;
     }).join("")}`);
@@ -566,7 +619,7 @@ function storage(s, root) {
   setHTML($("#st-flow"), `
     <div class="card-head"><h2 class="card-title">${esc(t("st.flow", { name }))}</h2>${infoBtn(t("st.flowTip", { name }))}<span class="spacer"></span><span class="card-sub">${esc(t("st.measured", { ago: ago(st.ts) }))}</span></div>
     ${physLine ? `<div class="small muted" ${src(winHost(s) ? "IOCTL_STORAGE_QUERY_PROPERTY" : s.disk_health?.source, s.disk_health?.ts)} data-label="${esc(t("st.physical"))}">${esc(t("st.physicalLine", { v: physLine }))}</div>` : ""}
-    <div class="vol-head"><b>${esc(name)}${c.fs ? ` <span class="muted small" style="font-weight:400">(${esc(c.fs)})</span>` : ""}</b>
+    <div class="vol-head"><b>${esc(sysHead(s))}${c.fs ? ` <span class="muted small" style="font-weight:400">(${esc(c.fs)})</span>` : ""}</b>
       <span class="vol-used" ${src(diskApi(s), st.ts)}>${esc(t("st.usedOf", { used: bytes(c.used), total: bytes(c.total) }))}</span>
       ${pill(levelOf(s, [diskAlert(s)]), t("common.free", { v: bytes(c.free) }))}</div>
     ${segbar(segs, { height: 16 })}
@@ -588,21 +641,23 @@ function storage(s, root) {
       : d.state === "Stopped" && d.name !== "docker-desktop" ? `<span class="na" title="${esc(d.used_reason || "")}">${esc(t("st.startToMeasure"))}</span>`
       : `<span class="na" title="${esc(d.used_reason || "")}">${esc(na())}</span>`);
     const sparse = (v) => (v === true ? pill("healthy", t("st.on")) : v === false ? `<span class="muted small">${esc(t("st.off"))}</span>` : naCell());
+    // The disk file's path is technical: it sits in the name's tooltip, not in the row.
+    const k = (key) => `data-k="${esc(t(key, { name }))}"`;
     const rows = st.distros.map((d) => `<tr class="${d.reclaimable_bytes > 3 * GIB ? "hl" : ""}">
-        <td><b>${esc(d.name)}</b>${d.is_default ? ` <span class="tag">${esc(t("st.tagDefault"))}</span>` : ""}${d.is_current ? ` <span class="tag">${esc(t("st.tagCollector"))}</span>` : ""}<div class="muted small mono ellipsis" title="${esc(d.vhd_path)}">${esc(d.vhd_path)}</div></td>
-        <td>${pill(d.state === "Running" ? "healthy" : "neutral", state(d))}</td>
-        <td class="num" ${src(d.sources?.host_bytes, st.ts)}>${bytes(d.host_bytes)}</td>
-        <td class="num" ${d.used_bytes != null ? src(d.sources?.used_bytes, st.ts) : ""}>${used(d)}</td>
-        <td class="num" ${src(d.sources?.virtual_bytes, st.ts)} ${d.name === "docker-desktop" ? `data-note="${esc(t("st.dockerDesktopDisk"))}"` : ""}>${bytes(d.virtual_bytes)}</td>
-        <td class="num">${d.reclaimable_bytes != null ? `<span class="reclaim-hl" ${src(d.sources?.reclaimable_bytes, st.ts)}>${bytes(d.reclaimable_bytes)}</span>` : naCell()}</td>
-        <td>${sparse(d.sparse)}</td></tr>`).join("");
+        <td class="s-main"><b data-label="${esc(d.name)}" ${src(t("st.diskFileSrc", { path: d.vhd_path || na() }), st.ts)}>${esc(d.name)}</b>${d.is_default ? ` <span class="tag">${esc(t("st.tagDefault"))}</span>` : ""}${d.is_current ? ` <span class="tag">${esc(t("st.tagCollector"))}</span>` : ""}</td>
+        <td class="s-meta">${pill(d.state === "Running" ? "healthy" : "neutral", state(d))}</td>
+        <td class="num s-meta" ${k("st.col.host")} ${src(d.sources?.host_bytes, st.ts)}>${bytes(d.host_bytes)}</td>
+        <td class="num s-meta" ${k("st.col.used")} ${d.used_bytes != null ? src(d.sources?.used_bytes, st.ts) : ""}>${used(d)}</td>
+        <td class="num s-hide" ${src(d.sources?.virtual_bytes, st.ts)} ${d.name === "docker-desktop" ? `data-note="${esc(t("st.dockerDesktopDisk"))}"` : ""}>${bytes(d.virtual_bytes)}</td>
+        <td class="num s-val" ${k("st.col.reclaim")}>${d.reclaimable_bytes != null ? `<span class="reclaim-hl" data-label="${esc(t("st.col.reclaim"))}" ${src(d.sources?.reclaimable_bytes, st.ts)}>${bytes(d.reclaimable_bytes)}</span>` : naCell()}</td>
+        <td class="s-hide">${sparse(d.sparse)}</td></tr>`).join("");
     setHTML($("#st-distros"), `
       <div class="card-head"><h3 class="card-title">${esc(t("st.distros"))}</h3>${infoBtn(t("st.distrosTip", { name }))}<span class="spacer"></span><span class="card-sub">${esc(t("st.distrosSub"))}</span></div>
-      <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.distro"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.host", { name }))}</th><th class="num">${esc(t("st.col.used"))}</th><th class="num" title="${esc(t("st.col.virtualTip"))}">${esc(t("st.col.virtual"))}</th><th class="num">${esc(t("st.col.reclaim"))}</th><th title="${esc(t("st.col.sparseTip"))}">${esc(t("st.col.sparse"))}</th></tr></thead>
+      <div class="table-wrap"><table class="t stackable wrap-head"><thead><tr><th>${esc(t("st.col.distro"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.host", { name }))}</th><th class="num">${esc(t("st.col.used"))}</th><th class="num" title="${esc(t("st.col.virtualTip"))}">${esc(t("st.col.virtual"))}</th><th class="num">${esc(t("st.col.reclaim"))}</th><th title="${esc(t("st.col.sparseTip"))}">${esc(t("st.col.sparse"))}</th></tr></thead>
       <tbody>${rows}
-        ${dk?.host_bytes ? `<tr class="${dk.reclaimable_bytes > 3 * GIB ? "hl" : ""}"><td><b>${esc(t("st.dockerData"))}</b><div class="muted small mono ellipsis">${esc(dk.path || "")}</div></td><td>${pill(dk.running ? "healthy" : "neutral", t(dk.running ? "st.running" : "st.stopped"))}</td>
-          <td class="num" ${src(dk.sources?.host_bytes, st.ts)}>${bytes(dk.host_bytes)}</td><td class="num" ${dk.used_bytes != null ? src(dk.sources?.used_bytes, st.ts) : ""}>${dk.used_bytes != null ? bytes(dk.used_bytes) : `<span class="na" title="${esc(dk.used_reason || "")}">${esc(t("st.startDocker"))}</span>`}</td>
-          <td class="num">${bytes(dk.virtual_bytes)}</td><td class="num">${dk.reclaimable_bytes != null ? `<span class="reclaim-hl">${bytes(dk.reclaimable_bytes)}</span>` : naCell()}</td><td></td></tr>` : ""}
+        ${dk?.host_bytes ? `<tr class="${dk.reclaimable_bytes > 3 * GIB ? "hl" : ""}"><td class="s-main"><b data-label="${esc(t("st.dockerData"))}" ${src(t("st.diskFileSrc", { path: dk.path || na() }), st.ts)}>${esc(t("st.dockerData"))}</b></td><td class="s-meta">${pill(dk.running ? "healthy" : "neutral", t(dk.running ? "st.running" : "st.stopped"))}</td>
+          <td class="num s-meta" ${k("st.col.host")} ${src(dk.sources?.host_bytes, st.ts)}>${bytes(dk.host_bytes)}</td><td class="num s-meta" ${k("st.col.used")} ${dk.used_bytes != null ? src(dk.sources?.used_bytes, st.ts) : ""}>${dk.used_bytes != null ? bytes(dk.used_bytes) : `<span class="na" title="${esc(dk.used_reason || "")}">${esc(t("st.startDocker"))}</span>`}</td>
+          <td class="num s-hide">${bytes(dk.virtual_bytes)}</td><td class="num s-val" ${k("st.col.reclaim")}>${dk.reclaimable_bytes != null ? `<span class="reclaim-hl">${bytes(dk.reclaimable_bytes)}</span>` : naCell()}</td><td class="s-hide">${naCell()}</td></tr>` : ""}
       </tbody></table></div>
       <div class="small muted" style="margin-top:10px">${t("st.wslTotal", { name: esc(name), total: esc(bytes(st.wsl_host_bytes)), reclaim: esc(bytes(st.reclaimable_bytes)) })}</div>`);
   }
@@ -656,8 +711,8 @@ function storage(s, root) {
     // The prune hint only helps when Docker runs and has something to clean.
     const reclaimable = df?.status === "ok" && (df.data?.reclaimable || 0) > 0;
     setHTML($("#st-docker"), `
-      <div class="card-head"><h3 class="card-title">${esc(t("st.docker"))}</h3><span class="spacer"></span>${dk?.running ? pill("healthy", t(desk ? "st.dockerDesktopOn" : "st.dockerOn")) : pill("neutral", t(desk ? "st.dockerDesktopOff" : "st.dockerOff"))}
-        <button class="btn sm" type="button" data-job="docker_df" data-label="${esc(t("job.dockerDf"))}" ${dk?.running ? "" : "disabled"}>${icon.refresh} ${esc(t("st.dfBtn"))}</button></div>
+      <div class="card-head head-btn"><h3 class="card-title">${esc(t("st.docker"))}</h3><span class="spacer"></span>${dk?.running ? pill("healthy", t(desk ? "st.dockerDesktopOn" : "st.dockerOn")) : pill("neutral", t(desk ? "st.dockerDesktopOff" : "st.dockerOff"))}
+        <button class="btn sm" type="button" data-job="docker_df" data-label="${esc(t("job.dockerDf"))}" aria-label="${esc(t("st.dfBtn"))}" ${dk?.running ? "" : "disabled"}>${icon.refresh} <span class="lbl-l">${esc(t("st.dfBtn"))}</span><span class="lbl-s">${esc(t("st.dfBtnShort"))}</span></button></div>
       ${body}
       ${dk?.running && reclaimable ? `<div class="small muted" style="margin-top:10px">${esc(feat("wsl", s) ? t("st.pruneHintVhdx", { name }) : t("st.pruneHint"))}</div>` : ""}`);
   }
@@ -670,24 +725,28 @@ function storage(s, root) {
   show($("#st-scans"), hasWin || hasUnix);
   $("#st-win").style.gridColumn = hasWin && !hasUnix ? "1 / -1" : "";
   $("#st-unix").style.gridColumn = hasUnix && !hasWin ? "1 / -1" : "";
+  // A folder card with the row to itself splits into two columns (caches | home folders).
+  $("#st-unix").classList.toggle("wide", hasUnix && !hasWin);
 
   if (hasWin) {
     const sw = st.scan_windows;
     // WSL disks and the Recycle Bin use the same numbers as the rest of this page.
-    const live = { wsl_docker: feat("wsl", s) ? st.wsl_host_bytes : null, recycle_bin: st.recycle_bin?.bytes };
+    // System files too: the same live sizes as "System files & swap" and the drawing.
+    const sysFiles = (st.system_files || []).reduce((a, f) => a + (f.bytes || 0), 0);
+    const live = { wsl_docker: feat("wsl", s) ? st.wsl_host_bytes : null, recycle_bin: st.recycle_bin?.bytes, system_files: sysFiles || null };
     const cats = (sw?.data?.categories || []).map((x) => ({ ...x, bytes: live[x.key] ?? x.bytes })).filter((x) => x.bytes > 0).sort((a, b) => b.bytes - a.bytes);
     const catTotal = cats.reduce((a, x) => a + x.bytes, 0);
     const label = (x) => x.label || x.name;
     const busy = s.jobs.includes("scan_windows");
     setHTML($("#st-win"), `
-      <div class="card-head"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
+      <div class="card-head head-btn"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
         ${scanBtn("scan_windows", t("job.scanWin"))}</div>
       ${cats.length ? `${segbar(cats.map((x, i) => ({ value: x.bytes, color: SHADES[i % SHADES.length], label: `${label(x)}: ${bytes(x.bytes)}` })), { height: 14 })}
         <div class="bar-list" style="margin-top:12px">${cats.map((x) => `<div class="row"><span class="lab" title="${esc(label(x))}">${esc(label(x))}</span><span class="val">${bytes(x.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(x.bytes / catTotal) * 100}%"></div></div></div>`).join("")}</div>
         <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.topFolders"))}</span><span class="muted small" style="font-weight:400">${esc(t("st.scanStats", { files: num(sw.data.files, 0), secs: num(sw.data.duration_ms / 1000, 0), denied: num(sw.data.denied_dirs, 0) }))}</span></h4>
         <div class="table-wrap grow-scroll"><table class="t" data-raw><tbody>${folderTree(sw.data.top_folders).map((f) => {
           const short = f.lvl ? f.path.slice(f.path.lastIndexOf("\\") + 1) : f.path;
-          return `<tr><td class="mono ellipsis" title="${esc(f.path)}" style="padding-left:${8 + f.lvl * 16}px">${f.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(short)}</td><td class="num">${bytes(f.bytes)}</td></tr>`;
+          return `<tr><td class="mono ellipsis grow" title="${esc(f.path)}" style="padding-left:${8 + f.lvl * 16}px">${f.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(short)}</td><td class="num">${bytes(f.bytes)}</td></tr>`;
         }).join("")}</tbody></table></div>
         <div class="muted small" style="margin-top:6px">${esc(sw.data.note)} ${esc(t("st.treeNote"))}</div>`
         : `<div class="state">${icon.scan}<div>${esc(t("st.scanExpensive"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
@@ -714,19 +773,22 @@ function storage(s, root) {
     const maxCache = Math.max(...ordered.map((x) => x.bytes), 1);
     const clean = s.recommendations.find((r) => r.id === "cache-clean");
     setHTML($("#st-unix"), `
-      <div class="card-head"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl))}</span>
+      <div class="card-head head-btn"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl))}</span>
         ${scanBtn("scan_unix", t("job.scanUnix", { what: label }))}</div>
-      ${d ? `<div class="stat-grid">
+      ${d ? `<div class="st-split"><div>
+        <div class="stat-grid even" style="--cols:${evenCols(2 + (d.well_known || []).filter((wk) => wk.bytes >= MIB1).length - (d.node_modules?.dirs ? 0 : 1), $("#st-unix").classList.contains("wide") ? { clientWidth: $("#st-unix").clientWidth / 2 } : $("#st-unix"))}">
           <div class="stat"><div class="k">${esc(t(feat("guest", s) ? "st.wholeLinux" : "st.wholeDisk", { path: d.root || "/" }))}</div><div class="v">${bytes(d.total_bytes)}</div>
             ${dfUsed != null ? `<div class="s">${esc(t("st.dfSays", { v: bytes(dfUsed) }))}</div>` : ""}</div>
           ${d.node_modules?.dirs ? `<div class="stat"><div class="k">${esc(t("st.nodeModules", { n: num(d.node_modules.dirs, 0) }))}</div><div class="v">${bytes(d.node_modules.bytes)}</div><div class="s">${esc(t("st.nodeModulesHint"))}</div></div>` : ""}
           ${(d.well_known || []).filter((wk) => wk.bytes >= MIB1).map((wk) => `<div class="stat"><div class="k mono">${esc(wk.path)}</div><div class="v">${bytes(wk.bytes)}</div></div>`).join("")}
         </div>
-        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.caches"))}</span>${clean ? `<button class="btn sm" type="button" data-review="${esc(clean.id)}">${esc(t("common.review"))}</button>` : ""}</h4>
-        ${clean ? `<p class="small muted" style="margin:0 0 8px">${esc(t("st.cleanFrees", { v: bytes(clean.est_bytes), tools: (clean.kind?.tools || []).join(", ") }))}</p>` : ""}
+        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.caches"))}</span></h4>
+        ${clean ? `<div class="fix-list" style="margin-bottom:10px">${fixRow(s, clean, { heading: "h5" })}</div>` : ""}
         <div class="bar-list">${ordered.map((c2) => `<div class="row" style="${c2.lvl ? "padding-left:16px" : ""}"><span class="lab" title="${esc(`${c2.label} ${c2.path}`)}">${c2.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(c2.label.replace(/ \(total\)$/, ""))}${/\(total\)/.test(c2.label) ? ` <span class="muted">${esc(t("st.cacheTotal"))}</span>` : ""} <span class="muted mono small">${esc(c2.path)}</span></span><span class="val">${bytes(c2.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(c2.bytes / maxCache) * 100}%"></div></div></div>`).join("")}</div>
+        </div><div class="fill-col">
         <h4 class="sub-head" style="margin-top:14px">${esc(t("st.homeLargest"))}</h4>
-        <div class="table-wrap grow-scroll"><table class="t" data-raw><tbody>${(d.home_children || []).filter((f) => f.bytes >= MIB1).slice(0, 15).map((f) => `<tr><td class="mono ellipsis" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>`
+        <div class="table-wrap grow-scroll"><table class="t" data-raw><tbody>${(d.home_children || []).filter((f) => f.bytes >= MIB1).slice(0, 15).map((f) => `<tr><td class="mono ellipsis grow" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>
+        </div></div>`
         : `<div class="state">${icon.scan}<div>${esc(t("st.noResults"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
   }
 
@@ -734,10 +796,11 @@ function storage(s, root) {
   if (show($("#st-files"), winHost(s))) {
     const cl = st.cleaner;
     const cleaner = !!s.settings?.cleaner_configured;
-    const files = `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.file"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.size"))}</th></tr></thead><tbody>
-          ${(st.system_files || []).map((f) => `<tr><td><span ${src(f.path, st.ts)}>${esc(sysFileName(f))}</span></td><td></td><td class="num" ${src(t("st.dirEntrySrc"), st.ts)}>${f.bytes != null ? bytes(f.bytes) : naCell()}</td></tr>`).join("")}
-          ${(st.swap_files || []).map((f) => `<tr><td><span ${src(f.path, st.ts)}>${esc(t("st.swapFile"))}</span></td><td>${f.in_use ? pill("neutral", t("st.inUse")) : pill("info", t("st.stale"))}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}
-          <tr><td>${esc(t("st.recycle"))}</td><td></td><td class="num">${bytes(st.recycle_bin?.bytes)}</td></tr>
+    // Two columns: name (with a state pill where there is a state to tell) and size.
+    const files = `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.file"))}</th><th class="num">${esc(t("st.col.size"))}</th></tr></thead><tbody>
+          ${(st.system_files || []).map((f) => `<tr><td><span ${src(f.path, st.ts)}>${esc(sysFileName(f))}</span></td><td class="num" ${src(t("st.dirEntrySrc"), st.ts)}>${f.bytes != null ? bytes(f.bytes) : naCell()}</td></tr>`).join("")}
+          ${(st.swap_files || []).map((f) => `<tr><td><span ${src(f.path, st.ts)}>${esc(t("st.swapFile"))}</span> ${f.in_use ? pill("neutral", t("st.inUse")) : pill("info", t("st.stale"))}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}
+          <tr><td>${esc(t("st.recycle"))}</td><td class="num">${bytes(st.recycle_bin?.bytes)}</td></tr>
         </tbody></table></div>`;
     setHTML($("#st-files"), `
       <div class="card-head"><h3 class="card-title">${esc(t(cleaner ? "st.filesCleaner" : "st.files"))}</h3><span class="spacer"></span>
@@ -755,6 +818,17 @@ function storage(s, root) {
   $("#st-side").style.gridColumn = sideCount === 2 ? "" : "1 / -1";
   $("#st-side").hidden = sideCount === 0;
   bindGo(root);
+}
+
+/**
+ * Columns for n stats so that no row is left half empty (6 → 3, 8 → 4): the
+ * most columns that fit `el` (about 140 px each, at most 4) with at most one
+ * empty slot in the last row.
+ */
+function evenCols(n, el) {
+  const fit = el?.clientWidth ? Math.max(1, Math.min(4, Math.floor((el.clientWidth - 40) / 140))) : 4;
+  for (let c = Math.min(fit, n); c > 1; c--) if (n % c === 0 || n % c >= c - 1) return c;
+  return 1;
 }
 
 /** Plain name for a Windows system file; the path stays in its tooltip. */
@@ -820,16 +894,22 @@ function memory(s, root) {
   // Windows names the API behind each number; other hosts share one source.
   const ws = (winSrc) => (win ? winSrc : w.source);
   const of = (a, b) => `${bytes(a)} <small>${esc(t("common.of", { total: bytes(b) }))}</small>`;
-  setHTML($("#mem-win"), `<div class="card-head"><h3 class="card-title">${esc(host)}</h3><span class="spacer"></span>${reasonPill(s, ["mem-low", "commit-high"])}</div>
-    <div class="stat-grid">
-      ${stat(t("mv.total"), bytes(w.total), ws("GlobalMemoryStatusEx.ullTotalPhys"), m.ts)}${stat(t("mv.inUse"), bytes(w.in_use), w.source, m.ts)}
-      ${stat(t("mv.available"), bytes(w.available), ws("ullAvailPhys"), m.ts)}
-      ${feat("commit", s) ? stat(t("mv.commit"), of(w.commit_used, w.commit_limit), "ullTotalPageFile − ullAvailPageFile (commit)", m.ts, t("mv.commitSub")) : ""}
-      ${w.cached != null ? stat(t("mv.cached"), bytes(w.cached), ws("GetPerformanceInfo.SystemCache"), m.ts) : ""}
-      ${w.compressed != null ? stat(t("mv.compressed"), bytes(w.compressed), ws("Memory Compression working set"), m.ts) : ""}
-      ${feat("pagefile", s) ? stat(t("mv.pagefile"), of(w.pagefile_used, w.pagefile_bytes), "PDH \\Paging File(_Total)\\% Usage × pagefile.sys", m.ts) : ""}
-      ${w.swap_total != null ? stat(t("mv.swap"), of(w.swap_used, w.swap_total), w.source, m.ts) : ""}
-    </div>`);
+  // The pill agrees with the memory health bar: below its aim is "watch", not "Healthy".
+  const memHealth = s.health.find((h) => h.key === "memory");
+  const belowAim = !worstAlert(s, ["mem-low", "commit-high"]) && memHealth?.value != null && memHealth?.target != null && memHealth.value < memHealth.target;
+  const winPill = belowAim ? pill("watch", t("health.belowAimPill", { v: num(memHealth.target, 0) })) : reasonPill(s, ["mem-low", "commit-high"]);
+  const hostStats = [
+    stat(t("mv.total"), bytes(w.total), ws("GlobalMemoryStatusEx.ullTotalPhys"), m.ts), stat(t("mv.inUse"), bytes(w.in_use), w.source, m.ts),
+    stat(t("mv.available"), bytes(w.available), ws("ullAvailPhys"), m.ts),
+    feat("commit", s) ? stat(t("mv.commit"), of(w.commit_used, w.commit_limit), "ullTotalPageFile − ullAvailPageFile (commit)", m.ts, t("mv.commitSub")) : "",
+    w.cached != null ? stat(t("mv.cached"), bytes(w.cached), ws("GetPerformanceInfo.SystemCache"), m.ts) : "",
+    w.compressed != null ? stat(t("mv.compressed"), bytes(w.compressed), ws("Memory Compression working set"), m.ts) : "",
+    feat("pagefile", s) ? stat(t("mv.pagefile"), of(w.pagefile_used, w.pagefile_bytes), "PDH \\Paging File(_Total)\\% Usage × pagefile.sys", m.ts) : "",
+    w.swap_total != null ? stat(t("mv.swap"), of(w.swap_used, w.swap_total), w.source, m.ts) : "",
+  ].filter(Boolean);
+  // Rows of stats come out even (8 → 4 + 4, 6 → 3 + 3).
+  setHTML($("#mem-win"), `<div class="card-head"><h3 class="card-title">${esc(host)}</h3><span class="spacer"></span>${winPill}</div>
+    <div class="stat-grid even" style="--cols:${evenCols(hostStats.length, $("#mem-win"))}">${hostStats.join("")}</div>`);
 
   const l = m.wsl || {};
   const guest = show($("#mem-wsl"), feat("guest", s));
@@ -837,7 +917,7 @@ function memory(s, root) {
     // Linux only sees its own limit; say so when Windows has less left than that.
     const short = l.available != null && w.available != null && l.available > w.available;
     setHTML($("#mem-wsl"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.wslInside"))}</h3><span class="spacer"></span>${reasonPill(s, ["vm-cache", "wsl-swap"])}</div>
-      <div class="stat-grid">
+      <div class="stat-grid even" style="--cols:${evenCols(vm ? 6 : 5, $("#mem-wsl"))}">
         ${stat(t("mv.effLimit"), bytes(l.total), "/proc/meminfo MemTotal", m.ts)}${stat(t("mv.used"), bytes(l.used), l.source, m.ts)}
         ${stat(t("mv.fileCache"), bytes(l.buff_cache), "Buffers + Cached + SReclaimable (buff/cache)", m.ts, vm ? t("mv.fileCacheSub", { v: bytes(m.derived.vm_cache_held) }) : "")}
         ${stat(t("mv.room"), bytes(l.available), "/proc/meminfo MemAvailable", m.ts)}
@@ -853,9 +933,10 @@ function memory(s, root) {
     const keys = ["memory", "swap", "processors", "autoMemoryReclaim", "sparseVhd"];
     // What WSL uses when a key is not set, worked out for this machine.
     const cores = (s.cpu?.cores || []).length;
+    // Where WSL reports the value from inside the VM, that measured value is the default shown.
     const defaults = {
-      memory: t("mv.def.memory", { v: bytes(w.total / 2) }),
-      swap: t("mv.def.swap", { v: bytes(w.total / 4) }),
+      memory: m.wsl_total_effective ? t("mv.def.measured", { v: bytes(m.wsl_total_effective) }) : t("mv.def.memory", { v: bytes(w.total / 2) }),
+      swap: l.swap_total != null ? t("mv.def.measured", { v: bytes(l.swap_total) }) : t("mv.def.swap", { v: bytes(w.total / 4) }),
       processors: cores ? t("mv.def.processors", { n: cores }) : t("mv.def.allProcessors"),
       autoMemoryReclaim: t("mv.def.off"),
       sparseVhd: t("mv.def.off"),
@@ -870,8 +951,13 @@ function memory(s, root) {
       ${advice.length ? `<div class="fix-list" style="margin-top:12px">${advice.map((r) => fixRow(s, r)).join("")}</div>` : ""}
       ${s.extras?.history_hours < 24 ? `<div class="muted small" style="margin-top:8px">${esc(t("mv.adviceWait", { n: num(s.extras?.history_hours || 0, 1) }))}</div>` : ""}`);
   }
-  // A card without its pair takes the whole row.
-  $("#mem-win").style.gridColumn = guest ? "" : "1 / -1";
+  // Without the WSL cards the host card pairs with CPU (no lone full-width cards).
+  const pairCpu = !guest && !feat("wsl", s);
+  const winRow = $("#mem-win").parentElement, cpuEl = $("#mem-cpu");
+  if (pairCpu && cpuEl.parentElement !== winRow) winRow.appendChild(cpuEl);
+  if (!pairCpu && cpuEl.parentElement === winRow) $("#mem-cfg").parentElement.appendChild(cpuEl);
+  $("#mem-cfg").parentElement.hidden = pairCpu;
+  $("#mem-win").style.gridColumn = guest || pairCpu ? "" : "1 / -1";
 
   const cpu = s.cpu;
   const cores = cpu.cores || [];
@@ -882,11 +968,11 @@ function memory(s, root) {
   ].filter(Boolean);
   const temps = cpu.temps || [];
   setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mv.logical", { n: cores.length }))}</span></div>
-    <div class="stat-grid">${cpuStats.join("")}</div>
-    <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}</span></h4>
-    <div class="chart-box" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}" style="display:flex;gap:4px;align-items:flex-end;flex:1 1 auto;min-height:70px;border-bottom:1px solid var(--line)">${cores.map((v, i) => `<div data-tip="CPU ${i}: ${pct(v)}" style="flex:1;max-width:24px;height:${Math.max(2, Math.min(100, v))}%;background:${v > 90 ? "var(--warn)" : "var(--s1)"};border-radius:4px 4px 0 0"></div>`).join("")}</div>
-    ${temps.length ? `<p class="small muted" style="margin:12px 0 0">${t("mv.tempSee", { v: esc(`${num(Math.max(...temps.map((z) => z.celsius)), 0)} °C`), link: `<a href="#/battery">${esc(t("tab.hardware"))}</a>` })}</p>` : ""}`);
-  $("#mem-cpu").style.gridColumn = cfg ? "" : "1 / -1";
+    <div class="cpu-split"><div class="stat-col">${cpuStats.join("")}</div><div class="fill-col">
+    <h4 class="sub-head"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}${cores.some((v) => v > 90) ? ` · <span class="core-key">${swatch("var(--warn)")}${esc(t("mv.coreHot"))}</span>` : ""}</span></h4>
+    <div class="chart-box" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}" style="display:flex;gap:4px;align-items:flex-end;justify-content:space-between;flex:1 1 auto;min-height:110px;border-bottom:1px solid var(--line)">${cores.map((v, i) => `<div data-tip="CPU ${i}: ${pct(v)}" style="flex:1;max-width:56px;height:${Math.max(2, Math.min(100, v))}%;background:${v > 90 ? "var(--warn)" : "var(--s1)"};border-radius:4px 4px 0 0"></div>`).join("")}</div></div></div>
+    ${temps.length ? `<p class="small muted" style="margin:12px 0 0">${t("mv.tempSee", { v: esc(`${num(Math.max(...temps.map((z) => z.celsius)), 0)} °C`), link: `<a href="#/battery">${esc(t("tab.hardware"))}</a>` })}</p>` : ""}`);
+  $("#mem-cpu").style.gridColumn = cfg || pairCpu ? "" : "1 / -1";
   const ch = $("#mem-cpu-hist");
   if (!ch.querySelector("#cpu-line")) ch.innerHTML = `<div class="card-head"><h3 class="card-title" id="cpu-hist-title"></h3></div><div class="chart-box" data-hist id="cpu-line"></div>`;
   const cpuTitle = vm ? t("mv.cpuHistWsl", { host, range: rangeLabel() }) : t("mv.cpuHist", { range: rangeLabel() });
@@ -895,14 +981,21 @@ function memory(s, root) {
   else histChart($("#cpu-line"), "host.cpu", [{ key: "host.cpu", name: t("mv.hostTotal", { host }) }], { height: 200, fmt: (v) => pct(v), kind: "pct", label: cpuTitle });
 
   const g = s.host_procs?.groups || {};
-  const tbl = (rows, other) => `<div class="table-wrap"><table class="t" data-raw><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(t("mv.col.procs"))}</th><th class="num">${esc(t(win ? "mv.col.mem" : "mv.col.memRss"))}</th><th class="num">${esc(t("mv.col.cpu"))}</th></tr></thead><tbody>
-    ${(rows || []).slice(0, 10).map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.count}</td><td class="num">${bytes(r.private_ws)}</td><td class="num">${pct(r.cpu)}</td></tr>`).join("")}
-    ${other != null ? `<tr><td class="muted">${esc(t("mv.otherProcs"))}</td><td></td><td></td><td class="num muted">${pct(other)}</td></tr>` : ""}</tbody></table></div>`;
-  // The CPU total includes everything else (other processes, the system, boost scaling).
+  // Internal process names read as what they are; the real name stays in the tooltip.
+  const appName = (r) => (/^vmmem/i.test(r.name) ? `<span data-label="${esc(t("mv.vmName"))}" ${src(r.name, s.host_procs?.ts)}>${esc(t("mv.vmName"))}</span>` : esc(r.name));
+  const count = (n) => (n === 1 ? t("mv.procs1") : t("mv.procsN", { n: num(n, 0) }));
+  // App (process count under it) | the one value the table is sorted by.
+  const tbl = (rows, val, head, other) => `<div class="table-wrap"><table class="t stackable" data-raw><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(head)}</th></tr></thead><tbody>
+    ${(rows || []).slice(0, 10).map((r) => `<tr><td class="s-main"><div>${appName(r)}</div><div class="muted small">${esc(count(r.count))}</div></td><td class="num s-val">${val(r)}</td></tr>`).join("")}
+    ${other != null ? `<tr><td class="muted s-main">${esc(t("mv.otherProcs"))}</td><td class="num muted s-val">${other}</td></tr>` : ""}</tbody></table></div>`;
+  // The totals include everything else (other processes, the system, boost scaling).
+  const memRows = (g.by_memory || []).slice(0, 10);
   const cpuRows = (g.by_cpu || []).slice(0, 10);
-  const rest = cpu.host_total != null ? cpu.host_total - cpuRows.reduce((a, r) => a + (r.cpu || 0), 0) : null;
+  const restCpu = cpu.host_total != null ? cpu.host_total - cpuRows.reduce((a, r) => a + (r.cpu || 0), 0) : null;
+  const restMem = w.in_use != null ? w.in_use - memRows.reduce((a, r) => a + (r.private_ws || 0), 0) : null;
   setHTML($("#mem-procs"), `<div class="card-head">${titleLink("processes", t("mv.topProcs", { host }))}<span class="spacer"></span><span class="card-sub">${esc(t("mv.procsGrouped", { n: s.host_procs?.count ?? na() }))}</span></div>
-    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(g.by_memory)}</div><div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(g.by_cpu, rest != null && rest >= 0.5 ? rest : null)}</div></div>`);
+    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(memRows, (r) => bytes(r.private_ws), t(win ? "mv.col.mem" : "mv.col.memRss"), restMem != null && restMem > 0 ? bytes(restMem) : null)}</div>
+      <div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(cpuRows, (r) => pct(r.cpu), t("mv.col.cpu"), restCpu != null && restCpu >= 0.5 ? pct(restCpu) : null)}</div></div>`);
   bindGo(root);
 }
 
@@ -924,7 +1017,7 @@ async function loadProcesses() {
 
 function processes(s, root) {
   if (!root.querySelector("#pr-card")) {
-    root.innerHTML = `<div class="card" id="pr-card"><p class="small muted pr-scope" id="pr-scope"></p><div class="toolbar" id="pr-tools"></div><div id="pr-flag"></div><div class="table-wrap fill" id="pr-table"></div></div>`;
+    root.innerHTML = `<div class="card" id="pr-card"><p class="small muted pr-scope" id="pr-scope"></p><div class="toolbar" id="pr-tools"></div><div id="pr-flag"></div><div class="table-wrap fill" id="pr-table" data-keep="3"></div></div>`;
   }
   if (!root._bound) {
     root._bound = true;
@@ -965,7 +1058,7 @@ function drawTable(s) {
   if (procOpts.flagged) rows = rows.filter((r) => r.flags?.length);
   const flagged = procData.rows.filter((r) => r.flags?.length);
   const anyFlag = flagged.length > 0;
-  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `${esc(r.name)} (${r.pid}): ${esc(r.flags.map(flagLabel).join(", "))}`).join(" · ")}</span></div>` : "");
+  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `<span data-raw>${esc(r.name)} (${r.pid})</span>: ${esc(r.flags.map(flagLabel).join(", "))}`).join(" · ")}</span></div>` : "");
   if (!rows.length) {
     return setHTML(el, stateBox(procOpts.flagged ? icon.healthy : icon.info, t(procOpts.flagged ? "pr.noneFlagged" : "pr.noMatch"), procOpts.flagged ? t("pr.flagsExplain") : ""));
   }
@@ -1011,7 +1104,7 @@ function flagLabel(f) {
 /** Battery chemistry codes from the firmware, in words. */
 function chemistry(code) {
   const c = (code || "").toUpperCase().replace(/[^A-Z]/g, "");
-  const key = { LIP: "lipo", LIPO: "lipo", LION: "lion", LI: "lion", LIION: "lion", NIMH: "nimh", NICD: "nicd", PBAC: "pbac", NIZN: "nizn", RAM: "ram" }[c];
+  const key = { LIP: "lipo", LIPO: "lipo", LION: "lion", LI: "lion", LIION: "lion", NIMH: "nimh", NICD: "nicd", PBAC: "pbac", NIZN: "nizn", RAM: "ram", UNKNOWN: "unknown", UNK: "unknown" }[c];
   return key ? t(`bt.chem.${key}`) : code;
 }
 
@@ -1041,7 +1134,8 @@ function battery(s, root) {
       // the health bar takes the health level from the same thresholds as its alert.
       const chargeLvl = levelOf(s, ["battery-low"]);
       const healthLvl = levelClass(s.health.find((x) => x.key === "battery")?.level || "healthy");
-      const type = [chemistry(bat.chemistry), bat.name ? t("bt.model", { v: bat.name }) : ""].filter(Boolean).join(" · ");
+      // The model name is the firmware's own text (data), so it is marked as such.
+      const type = [esc(chemistry(bat.chemistry)), bat.name ? esc(t("bt.model", { v: "\u0001" })).replace("\u0001", `<span data-raw>${esc(bat.name)}</span>`) : ""].filter(Boolean).join(" · ");
       setHTML($("#bt-main"), `<div class="card-head"><h2 class="card-title">${esc(t("bt.battery"))}</h2><span class="spacer"></span>${b.percent != null ? pill(chargeLvl, t("bt.chargePill", { v: num(b.percent, 0) })) : ""}</div>
         ${big(num(h, 1), t("bt.healthUnit"), win ? "FullChargedCapacity / DesignedCapacity (IOCTL_BATTERY_QUERY_INFORMATION)" : `full / design (${s.battery.source || ""})`, s.battery.ts)}
         <div class="hbar-track" style="margin:8px 0 14px" aria-hidden="true"><div class="hbar-fill ${healthLvl === "info" ? "healthy" : healthLvl}" style="width:${Math.min(100, h)}%"></div><div class="hbar-target" style="left:calc(${s.thresholds.targets.battery_health_pct}% - 1px)"></div></div>
@@ -1053,7 +1147,7 @@ function battery(s, root) {
           <div class="stat"><div class="k">${esc(t("bt.status"))}</div><div class="v" style="font-size:14px">${esc(state)}</div>${holding ? `<div class="s">${esc(t("bt.holdingNote"))}</div>` : ""}</div>
           <div class="stat"><div class="k">${esc(t("bt.rate"))}</div><div class="v" ${src(t("bt.rateSrc"), s.battery.ts)}>${rate != null ? `${num(rate / 1000, 1)} <small>W</small>` : naCell()}</div></div>
           <div class="stat"><div class="k">${esc(t("bt.remaining"))}</div><div class="v">${remain ? duration(remain) : naCell()}</div></div>
-          <div class="stat"><div class="k">${esc(t("bt.chem"))}</div><div class="v" style="font-size:14px">${esc(type || na())}</div></div>
+          <div class="stat"><div class="k">${esc(t("bt.chem"))}</div><div class="v" style="font-size:14px">${type || esc(na())}</div></div>
         </div>`);
     }
     const bh = $("#bt-hist");
@@ -1074,7 +1168,7 @@ function battery(s, root) {
   const TIB = 1024 ** 4;
   const tib = (v) => `${num(v / TIB, 1)} <small>TiB</small>`;
   const hstat = (k, v, sub = "", source = "") => `<div class="stat"><div class="k">${esc(k)}</div><div class="v" ${source ? src(source, dh.ts) : ""}>${v}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
-  setHTML($("#hw-ssd"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.disks"))}</h3><span class="spacer"></span><span class="card-sub">${esc(dh?.ts ? t("hw.checked", { ago: ago(dh.ts) }) : t("hw.notChecked"))}</span>
+  setHTML($("#hw-ssd"), `<div class="card-head head-btn"><h3 class="card-title">${esc(t("hw.disks"))}</h3><span class="spacer"></span><span class="card-sub">${esc(dh?.ts ? t("hw.checked", { ago: ago(dh.ts) }) : t("hw.notChecked"))}</span>
       <button class="btn sm" type="button" data-job="disk_health" data-label="${esc(t("job.ssd"))}">${icon.refresh} ${esc(t("hw.check"))}</button></div>
     ${disks.length ? disks.map((d) => {
       const h = d.nvme_health || {};
@@ -1082,7 +1176,7 @@ function battery(s, root) {
       return `<div style="margin-bottom:14px"><h4 class="sub-head"><span>${esc(d.device?.model || `Disk ${d.index}`)} <span class="tag">${esc(d.device?.bus || "")}</span></span>${h.available ? ssdPill(s, h) : ""}</h4>
         ${h.available ? `<div class="stat-grid">
           ${hstat(t("hw.wear"), `${h.percentage_used}<small>%</small>`, t("hw.wearSub"), "NVMe health log: Percentage Used")}
-          ${hstat(t("hw.temp"), `${h.temperature_c}<small> °C</small>`)}
+          ${hstat(t("hw.temp"), `${h.temperature_c}<small> °C</small>`)}
           ${hstat(t("hw.spare"), `${h.available_spare_pct}<small>%</small>`, t("hw.spareSub"), "NVMe health log: Available Spare")}
           ${hstat(t("hw.hours"), num(h.power_on_hours, 0))}
           ${hstat(t("hw.written"), tib(h.data_written_bytes))}
@@ -1096,13 +1190,13 @@ function battery(s, root) {
   const tempTitle = t("hw.tempTitle", { range: rangeLabel() });
   setHTML($("#hw-temp"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.tempLoad"))}</h3><span class="spacer"></span></div>
     <div class="stat-grid">
-      ${temps.map((z, i) => `<div class="stat"><div class="k">${esc(zoneName(z.zone, i, temps.length))}</div><div class="v" data-label="${esc(zoneName(z.zone, i, temps.length))}" ${src(`${win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source}: ${z.zone}`, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div><div class="s">${esc(t("hw.heatSub", { state: heat(z.celsius) }))}</div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
+      ${temps.map((z, i) => `<div class="stat"><div class="k">${esc(zoneName(z.zone, i, temps.length))}</div><div class="v" data-label="${esc(zoneName(z.zone, i, temps.length))}" ${src(`${win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source}: ${z.zone}`, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div><div class="s">${esc(t("hw.heatSub", { state: heat(z.celsius) }))}</div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
       <div class="stat"><div class="k">${esc(t("hw.cpuHost", { host: hostName(s) }))}</div><div class="v">${pct(cpu.host_total)}</div></div>
       ${feat("vmmem", s) ? `<div class="stat"><div class="k">${esc(t("hw.wslShare"))}</div><div class="v">${pct(cpu.wsl_share)}</div></div>` : ""}
     </div>
     <h4 class="chart-title" style="margin-top:14px">${esc(tempTitle)}</h4>
     <div class="chart-box" data-hist id="temp-line"></div>`);
-  histChart($("#temp-line"), "cpu.temp", [{ key: "cpu.temp", name: t("hw.cpuTempSeries") }], { height: 130, fmt: (v) => `${num(v, 0)} °C`, kind: "temp", label: tempTitle });
+  histChart($("#temp-line"), "cpu.temp", [{ key: "cpu.temp", name: t("hw.cpuTempSeries") }], { height: 130, fmt: (v) => `${num(v, 0)} °C`, kind: "temp", label: tempTitle });
   bindGo(root);
 }
 
@@ -1121,16 +1215,23 @@ function actions(s, root) {
   const recs = s.recommendations;
   // The page title already says "Suggested fixes"; the card keeps it for screen readers.
   const first = recs.find((r) => r.available);
+  // "Frees the most" here too, by the same rule as on the Command center.
+  const sized = recs.filter((r) => r.available && !r.manual && r.est_bytes);
+  const biggest = sized.length > 1 ? sized.reduce((a, b) => (b.est_bytes > a.est_bytes ? b : a)) : null;
   setHTML($("#ac-list"), `<div class="card-head"><h2 class="sr-only">${esc(t("ac.title"))}</h2><span class="card-sub">${esc(t("ac.sub"))}</span></div>
-    ${recs.length ? `<div class="fix-list">${recs.map((r) => fixRow(s, r, { top: r === first, primary: r === first, summary: true, heading: "h3" })).join("")}</div>` : stateBox(icon.healthy, t("ac.noneAvail"), "")}`);
+    ${recs.length ? `<div class="fix-list">${recs.map((r) => fixRow(s, r, { top: r === first, primary: r === first, summary: true, heading: "h3", biggest: r === biggest })).join("")}</div>` : stateBox(icon.healthy, t("ac.noneAvail"), "")}`);
   const runs = s.runs;
   const stLbl = (st) => (RUN_LEVEL[st] ? t(`run.${st}`) : st);
   setHTML($("#ac-runs"), `<div class="card-head"><h3 class="card-title">${esc(t("ac.runs"))}</h3><span class="spacer"></span></div>
-    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("ac.col.time"))}</th><th>${esc(t("ac.col.action"))}</th><th>${esc(t("ac.col.status"))}</th><th>${esc(t("ac.col.result"))}</th><th>${esc(t("ac.col.undo"))}</th></tr></thead><tbody>
-    ${runs.map((r) => `<tr><td class="muted" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td>${esc(r.title)}</td><td>${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
-      <td class="small ellipsis" title="${esc(r.result || "")}">${esc(r.result || "")}</td>
-      <td>${r.status === "pending" ? `<button class="btn sm" type="button" data-undo="${r.id}" data-cancel="1">${icon.close} ${esc(t("btn.cancel"))}</button>`
-        : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
+    <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("ac.col.time"))}</th><th>${esc(t("ac.col.action"))}</th><th>${esc(t("ac.col.status"))}</th><th>${esc(t("ac.col.result"))}</th><th>${esc(t("ac.col.undo"))}</th></tr></thead><tbody>
+    ${runs.map((r) => {
+      const btn = r.status === "pending" ? `<button class="btn sm" type="button" data-undo="${r.id}" data-cancel="1">${icon.close} ${esc(t("btn.cancel"))}</button>`
+        : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : "";
+      // Empty cells say "n/a"; on a phone they are left out of the stacked row.
+      return `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td class="s-main">${prose(r.title)}</td><td class="s-val">${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
+      <td class="small ellipsis ${r.result ? "s-detail" : "s-empty"}" title="${esc(r.result || "")}">${r.result ? prose(r.result) : naCell()}</td>
+      <td class="${btn ? "s-act" : "s-empty"}">${btn || naCell()}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
   bindGo(root);
 }
 
@@ -1233,13 +1334,13 @@ function log(s, root) {
     if (!e.detail) return "";
     const id = String(e.id);
     const open = openEvents.has(id);
-    return `<button type="button" class="cell-btn ${open ? "open" : "ellipsis"}" data-ev="${esc(id)}" aria-expanded="${open}" title="${esc(open ? "" : e.detail)}">${esc(e.detail)}</button>`;
+    return `<button type="button" class="cell-btn ${open ? "open" : "ellipsis"}" data-ev="${esc(id)}" aria-expanded="${open}" title="${esc(open ? "" : e.detail)}">${prose(e.detail)}</button>`;
   };
   if (!data) {
     setHTML($("#lg-table"), `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("tab.log") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(10)}`);
   } else {
-    setHTML($("#lg-table"), `<table class="t"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
-      ${data.events.map((e) => `<tr><td class="muted" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td>${esc(kindLabel(e.kind))}</td><td>${pill(e.level)}</td><td><b>${esc(e.title)}</b></td><td class="small">${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
+    setHTML($("#lg-table"), `<table class="t stackable"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
+      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(e.level)}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}">${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
   }
   const total = data?.total ?? 0;
   const first = total ? logOpts.page * LOG_PAGE + 1 : 0;

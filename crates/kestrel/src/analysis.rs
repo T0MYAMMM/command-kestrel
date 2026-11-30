@@ -17,6 +17,31 @@ pub struct Extras {
     pub disk_full_days: Option<f64>,
     pub wsl_used_p95: Option<f64>,
     pub battery_health_trend: Option<f64>,
+    /// Ids of alerts that are open in the alert log (for hysteresis bands).
+    #[serde(skip)]
+    pub open_alerts: Vec<String>,
+}
+
+/// Alerts with hysteresis: temperature and memory/cache alerts resolve only
+/// after their condition has been clear for `alert_resolve_minutes`.
+const HELD_ALERTS: [&str; 5] = ["cpu-temp", "mem-low", "commit-high", "vm-cache", "wsl-swap"];
+
+/// Temperature at or above which the CPU alert is raised (`open` = already raised).
+fn cpu_temp_floor(t: &crate::config::Thresholds, open: bool) -> f64 {
+    if open {
+        t.cpu_temp_c_watch - t.cpu_temp_resolve_margin_c.max(0.0)
+    } else {
+        t.cpu_temp_c_watch
+    }
+}
+
+/// Hold window (ms) of an alert id before it may resolve; 0 = at once.
+pub fn hold_ms(id: &str, cfg: &Config) -> u64 {
+    if HELD_ALERTS.contains(&id) {
+        (cfg.thresholds.alert_resolve_minutes.max(0.0) * 60_000.0) as u64
+    } else {
+        0
+    }
 }
 
 /// One "Needs attention" item.
@@ -114,6 +139,30 @@ pub fn volume_name(v: &Value) -> String {
         Some(l) => format!("{l}:"),
         None => js(v, "/mount").unwrap_or("?").to_string(),
     }
+}
+
+/// A volume named inside a sentence: "C:", "the system disk (/)", "/data".
+pub fn disk_ref(name: &str) -> String {
+    match name {
+        "/" => tr!("the system disk (/)", "disk sistem (/)"),
+        n => n.to_string(),
+    }
+}
+
+/// A volume named at the start of a title: "Disk C:", "System disk (/)".
+pub fn disk_title(name: &str) -> String {
+    match name {
+        "/" => tr!("System disk (/)", "Disk sistem (/)"),
+        n => tr!("Disk {n}", "Disk {n}"),
+    }
+}
+
+/// First letter in upper case.
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// Fixed (non-removable, non-network) volume.
@@ -401,10 +450,7 @@ pub fn scan_category_label(key: &str) -> String {
         "appdata" => "AppData".into(),
         "temp" => tr!("Temp files", "File sementara (Temp)"),
         "wsl_docker" => tr!("WSL & Docker disk files", "File disk WSL & Docker"),
-        "system_files" => tr!(
-            "System files (pagefile/hiberfil)",
-            "File sistem (pagefile/hiberfil)"
-        ),
+        "system_files" => tr!("Paging and hibernation files", "File paging dan hibernasi"),
         "recycle_bin" => "Recycle Bin".into(),
         _ => tr!("Other", "Lainnya"),
     }
@@ -547,10 +593,7 @@ fn alerts(
 ) -> Vec<Alert> {
     let t = &cfg.thresholds;
     let host = mode.host_label();
-    let sys_name = storage["system_volume_name"]
-        .as_str()
-        .unwrap_or("C:")
-        .to_string();
+    let sys_name = disk_ref(storage["system_volume_name"].as_str().unwrap_or("C:"));
     let mut a = Vec::new();
     // Volumes
     for v in storage["volumes"].as_array().cloned().unwrap_or_default() {
@@ -563,7 +606,7 @@ fn alerts(
         *signals += 1;
         let pct = free as f64 / total as f64 * 100.0;
         let letter = volume_key(&v);
-        let vname = volume_name(&v);
+        let vname = disk_title(&volume_name(&v));
         let detail = tr!(
             "{} free of {} ({}%). Storage shows what fills it.",
             "Bebas {} dari {} ({}%). Penyimpanan menunjukkan isinya.",
@@ -577,7 +620,7 @@ fn alerts(
                 &format!("disk-free-{letter}"),
                 "critical",
                 "storage",
-                tr!("Disk {vname} is almost full", "Disk {vname} hampir penuh"),
+                tr!("{vname} is almost full", "{vname} hampir penuh"),
                 detail,
                 if mode.windows_host() {
                     "GetDiskFreeSpaceExW"
@@ -592,8 +635,8 @@ fn alerts(
                 "watch",
                 "storage",
                 tr!(
-                    "Disk {vname} has {}% left",
-                    "Disk {vname} tersisa {}%",
+                    "{vname} has {}% left",
+                    "{vname} tersisa {}%",
                     fmt_num(pct, 0)
                 ),
                 detail,
@@ -620,8 +663,9 @@ fn alerts(
                 "critical",
                 "storage",
                 tr!(
-                    "{sys_name} full in about {} days",
-                    "{sys_name} penuh dalam sekitar {} hari",
+                    "{} full in about {} days",
+                    "{} penuh dalam sekitar {} hari",
+                    cap(&sys_name),
                     fmt_num(days, 0)
                 ),
                 detail,
@@ -634,8 +678,9 @@ fn alerts(
                 "watch",
                 "storage",
                 tr!(
-                    "{sys_name} full in about {} days",
-                    "{sys_name} penuh dalam sekitar {} hari",
+                    "{} full in about {} days",
+                    "{} penuh dalam sekitar {} hari",
+                    cap(&sys_name),
                     fmt_num(days, 0)
                 ),
                 detail,
@@ -1035,34 +1080,35 @@ fn alerts(
             }
         }
     }
-    for tz in st
+    // CPU temperature: one alert for the hottest zone. Once open, it stays
+    // until the CPU is `cpu_temp_resolve_margin_c` cooler (hysteresis).
+    let temps: Vec<f64> = st
         .host_fast
         .data
         .pointer("/cpu/temps_c")
         .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default()
-    {
-        if let Some(c) = jf(&tz, "/celsius") {
-            *signals += 1;
-            if c >= t.cpu_temp_c_watch {
-                push(
-                    &mut a,
-                    "cpu-temp",
-                    "watch",
-                    "hardware",
-                    tr!("CPU area at {c:.0} °C", "Area CPU {c:.0} °C"),
-                    tr!(
-                        "Hot. Laptops slow down around 95–100 °C; check that the vents are free.",
-                        "Panas. Laptop melambat sekitar 95–100 °C; pastikan lubang udara tidak tertutup."
-                    ),
-                    st.host_fast
-                        .data
-                        .pointer("/cpu/source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("temperature sensors"),
-                );
-            }
+        .map(|z| z.iter().filter_map(|tz| jf(tz, "/celsius")).collect())
+        .unwrap_or_default();
+    *signals += temps.len();
+    if let Some(c) = temps.iter().copied().reduce(f64::max) {
+        let open = ex.open_alerts.iter().any(|x| x == "cpu-temp");
+        if c >= cpu_temp_floor(t, open) {
+            push(
+                &mut a,
+                "cpu-temp",
+                "watch",
+                "hardware",
+                tr!("CPU area at {c:.0} °C", "Area CPU {c:.0} °C"),
+                tr!(
+                    "Hot. Laptops slow down around 95–100 °C; check that the vents are free.",
+                    "Panas. Laptop melambat sekitar 95–100 °C; pastikan lubang udara tidak tertutup."
+                ),
+                st.host_fast
+                    .data
+                    .pointer("/cpu/source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("temperature sensors"),
+            );
         }
     }
     // Modules that failed. The first name is part of the alert id and stays fixed.
@@ -1283,7 +1329,7 @@ pub fn resolved_subject(id: &str) -> String {
 
 /// The one thing to do first for an alert, in plain words.
 pub fn next_step(a: &Alert, storage: &Value, memory: &Value, cfg: &Config) -> String {
-    let sys = storage["system_volume_name"].as_str().unwrap_or("C:");
+    let sys = disk_ref(storage["system_volume_name"].as_str().unwrap_or("C:"));
     if let Some(name) = a.id.strip_prefix("reclaim-") {
         let r = storage["distros"]
             .as_array()
@@ -1356,12 +1402,14 @@ fn briefing(
     mode: Mode,
 ) -> Value {
     let mut lines = Vec::new();
-    let sys = storage["system_volume_name"].as_str().unwrap_or("C:");
+    let sys_raw = storage["system_volume_name"].as_str().unwrap_or("C:");
+    let sys = disk_ref(sys_raw);
+    let sys_title = disk_title(sys_raw);
     if let (Some(free), Some(total)) = (ju(storage, "/c/free"), ju(storage, "/c/total")) {
         let pct = free as f64 / total as f64 * 100.0;
         let mut s = tr!(
-            "Disk {sys} has {} free ({}%).",
-            "Disk {sys} masih bebas {} ({}%).",
+            "{sys_title} has {} free ({}%).",
+            "{sys_title} masih bebas {} ({}%).",
             fmt_bytes(free as f64),
             fmt_num(pct, 1)
         );
@@ -1488,6 +1536,47 @@ mod tests {
             "test",
         );
         st
+    }
+
+    #[test]
+    fn cpu_temp_has_a_hysteresis_band() {
+        let mut st = sample_state();
+        let mut cfg = Config::default();
+        cfg.thresholds.cpu_temp_c_watch = 90.0;
+        cfg.thresholds.cpu_temp_resolve_margin_c = 5.0;
+        let temp = |st: &mut State, c: f64| {
+            st.host_fast.data["cpu"] =
+                json!({"temps_c": [{"zone": "a", "celsius": 60.0}, {"zone": "b", "celsius": c}]});
+        };
+        let raised = |st: &State, open: bool| {
+            let ex = Extras {
+                open_alerts: if open {
+                    vec!["cpu-temp".into()]
+                } else {
+                    vec![]
+                },
+                ..Extras::default()
+            };
+            analyze(st, &cfg, &ex, crate::platform::Mode::Wsl)
+                .alerts
+                .iter()
+                .filter(|a| a.id == "cpu-temp")
+                .count()
+        };
+        temp(&mut st, 91.0);
+        assert_eq!(raised(&st, false), 1, "one alert for the hottest zone");
+        temp(&mut st, 88.0);
+        assert_eq!(
+            raised(&st, false),
+            0,
+            "not open: 88 °C is under the threshold"
+        );
+        assert_eq!(raised(&st, true), 1, "open: stays inside the 5 °C band");
+        temp(&mut st, 84.9);
+        assert_eq!(raised(&st, true), 0, "below threshold − margin: clear");
+        assert_eq!(hold_ms("cpu-temp", &cfg), 600_000);
+        assert_eq!(hold_ms("mem-low", &cfg), 600_000);
+        assert_eq!(hold_ms("disk-free-C", &cfg), 0);
     }
 
     #[test]

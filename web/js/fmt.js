@@ -30,9 +30,12 @@ export function bytesParts(b, forceUnit) {
   return [num(v, d), unit];
 }
 
+/** No-break space: a number and its unit never end up on two lines. */
+export const NBSP = "\u00a0";
+
 export function bytes(b, forceUnit) {
   const [n, u] = bytesParts(b, forceUnit);
-  return u ? `${n} ${u}` : n;
+  return u ? `${n}${NBSP}${u}` : n;
 }
 
 export function pct(v, d = 1) {
@@ -89,6 +92,26 @@ export function duration(sec) {
   if (h) return t("dur.hm", { h, m });
   if (m) return t("dur.m", { m });
   return t("dur.s", { s: sec });
+}
+
+/**
+ * Server text (alert titles, briefing, plans, events) made safe for HTML, with
+ * number-unit pairs kept on one line ("36.8 GiB", "91 °C", "16 h").
+ * Not for commands: those keep their plain spaces.
+ */
+export function prose(s) {
+  return esc(String(s ?? "").replace(/(\d) (?=(?:GiB|MiB|KiB|TiB|GB|MB|B|°C|%|h|j|min|mnt|menit|jam|s|dtk|W|Wh|mWh|hari|days?|cycles|siklus)(?![\p{L}]))/gu, `$1${NBSP}`));
+}
+
+/** CPU architecture in words people know ("x64", "ARM64"); unknown names unchanged. */
+export function archName(a) {
+  return { x86_64: "x64", amd64: "x64", aarch64: "ARM64", arm64: "ARM64", x86: "x86 (32-bit)", i686: "x86 (32-bit)" }[a] || a;
+}
+
+/** First letter in upper case (meta lines from the daemon start lowercase). */
+export function capFirst(s) {
+  const v = String(s ?? "");
+  return v ? v.charAt(0).toLocaleUpperCase() + v.slice(1) : v;
 }
 
 export function esc(s) {

@@ -41,7 +41,6 @@ mod wsl;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::analysis::Extras;
 use crate::config::{find_home, Config};
 use crate::ctx::Ctx;
 use crate::db::Db;
@@ -164,6 +163,8 @@ fn build_ctx(cfg: Config, mode: Mode) -> Result<Arc<Ctx>, String> {
             }
         }
     }
+    let extras = collector::extras_from_db(&db, util::now_ms());
+    let open_alerts = db.open_alerts();
     Ok(Arc::new(Ctx {
         cfg,
         db,
@@ -171,8 +172,10 @@ fn build_ctx(cfg: Config, mode: Mode) -> Result<Arc<Ctx>, String> {
         host,
         state: RwLock::new(st),
         procs: Mutex::new(ProcTracker::new()),
-        extras: RwLock::new(Extras::default()),
+        // History length and projection from the stored readings, before the first page.
+        extras: RwLock::new(extras),
         running_jobs: Mutex::new(HashSet::new()),
+        open_alerts: RwLock::new(open_alerts),
     }))
 }
 

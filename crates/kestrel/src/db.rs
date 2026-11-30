@@ -198,6 +198,30 @@ impl Db {
         })
     }
 
+    /// Time of the oldest stored reading (raw or hourly), if any.
+    pub fn oldest_reading(&self) -> Option<u64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT MIN(ts) FROM (SELECT MIN(ts) AS ts FROM samples UNION ALL SELECT MIN(ts) FROM hourly)",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+        })
+        .ok()
+        .flatten()
+        .map(|v| v.max(0) as u64)
+    }
+
+    /// Ids of the alerts that are open (raised and not yet resolved).
+    pub fn open_alerts(&self) -> Vec<String> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT id FROM alerts_seen")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap_or_default()
+    }
+
     /// Distinct metric keys that have data.
     pub fn keys(&self) -> Result<Vec<String>, String> {
         self.with(|c| {
@@ -342,17 +366,35 @@ impl Db {
     }
 
     /// Track alert transitions; returns (new ids, resolved ids).
-    pub fn sync_alerts(&self, current: &[(String, String)]) -> Result<AlertDiff, String> {
-        let now = now_ms() as i64;
+    ///
+    /// `hold_ms(id)` is the hysteresis window of an alert: an open alert that is
+    /// no longer raised resolves only once it has been clear (not raised) for
+    /// that long, and coming back inside the window is not a new alert.
+    pub fn sync_alerts(
+        &self,
+        current: &[(String, String)],
+        hold_ms: impl Fn(&str) -> u64,
+    ) -> Result<AlertDiff, String> {
+        self.sync_alerts_at(now_ms(), current, hold_ms)
+    }
+
+    /// `sync_alerts` at a given time (tests).
+    pub fn sync_alerts_at(
+        &self,
+        now: u64,
+        current: &[(String, String)],
+        hold_ms: impl Fn(&str) -> u64,
+    ) -> Result<AlertDiff, String> {
+        let now = now as i64;
         self.with(|c| {
-            let mut seen: Vec<(String, String)> = {
-                let mut st = c.prepare("SELECT id, level FROM alerts_seen")?;
-                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut seen: Vec<(String, String, i64)> = {
+                let mut st = c.prepare("SELECT id, level, COALESCE(last_ts, 0) FROM alerts_seen")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut new = Vec::new();
             for (id, level) in current {
-                let known = seen.iter().position(|(s, _)| s == id);
+                let known = seen.iter().position(|(s, _, _)| s == id);
                 match known {
                     Some(i) => {
                         seen.remove(i);
@@ -364,10 +406,16 @@ impl Db {
                     }
                 }
             }
-            for (id, _) in &seen {
+            // Not raised now: resolved, unless still inside its hold window.
+            let mut gone = Vec::new();
+            for (id, level, last) in seen {
+                if now - last < hold_ms(&id) as i64 {
+                    continue;
+                }
                 c.execute("DELETE FROM alerts_seen WHERE id = ?1", params![id])?;
+                gone.push((id, level));
             }
-            Ok((new, seen))
+            Ok((new, gone))
         })
     }
 
@@ -539,12 +587,60 @@ mod tests {
     #[test]
     fn alert_transitions() {
         let db = Db::memory();
-        let (new, gone) = db.sync_alerts(&[("a".into(), "critical".into())]).unwrap();
+        let (new, gone) = db
+            .sync_alerts(&[("a".into(), "critical".into())], |_| 0)
+            .unwrap();
         assert_eq!(new, vec!["a".to_string()]);
         assert!(gone.is_empty());
-        let (new, gone) = db.sync_alerts(&[]).unwrap();
+        let (new, gone) = db.sync_alerts(&[], |_| 0).unwrap();
         assert!(new.is_empty());
         assert_eq!(gone.len(), 1);
+    }
+
+    #[test]
+    fn held_alert_resolves_only_after_the_window_and_does_not_flap() {
+        let db = Db::memory();
+        let hold = |id: &str| if id == "cpu-temp" { 600_000 } else { 0 };
+        let raised = [("cpu-temp".to_string(), "watch".to_string())];
+        let t0 = 10_000_000u64;
+        let (new, _) = db.sync_alerts_at(t0, &raised, hold).unwrap();
+        assert_eq!(new, vec!["cpu-temp".to_string()]);
+        // Clear for 3 minutes, then raised again: no resolve, no second "raised".
+        let (_, gone) = db.sync_alerts_at(t0 + 180_000, &[], hold).unwrap();
+        assert!(gone.is_empty(), "still inside the 10 min window");
+        let (new, gone) = db.sync_alerts_at(t0 + 200_000, &raised, hold).unwrap();
+        assert!(
+            new.is_empty() && gone.is_empty(),
+            "came back: same open alert"
+        );
+        assert_eq!(db.open_alerts(), vec!["cpu-temp".to_string()]);
+        // Clear for 9 min 59 s: still open; at 10 min: resolved once.
+        let (_, gone) = db
+            .sync_alerts_at(t0 + 200_000 + 599_000, &[], hold)
+            .unwrap();
+        assert!(gone.is_empty());
+        let (_, gone) = db
+            .sync_alerts_at(t0 + 200_000 + 600_000, &[], hold)
+            .unwrap();
+        assert_eq!(gone, vec![("cpu-temp".to_string(), "watch".to_string())]);
+        assert!(db.open_alerts().is_empty());
+        // Alerts without a hold window resolve at once.
+        db.sync_alerts_at(t0, &[("disk-free-C".into(), "watch".into())], hold)
+            .unwrap();
+        let (_, gone) = db.sync_alerts_at(t0 + 1, &[], hold).unwrap();
+        assert_eq!(gone.len(), 1);
+    }
+
+    #[test]
+    fn oldest_reading_spans_raw_and_hourly_rows() {
+        let db = Db::memory();
+        assert_eq!(db.oldest_reading(), None);
+        db.insert_samples(5_000, &[("sys.free".into(), 1.0)])
+            .unwrap();
+        assert_eq!(db.oldest_reading(), Some(5_000));
+        db.with(|c| c.execute("INSERT INTO hourly(ts, key, avg, min, max, n) VALUES (1000, 'sys.free', 1, 1, 1, 1)", []))
+            .unwrap();
+        assert_eq!(db.oldest_reading(), Some(1_000));
     }
 
     #[test]
@@ -662,7 +758,7 @@ mod tests {
         assert_eq!(by_ts(4)["title"], "CPU area at 91 °C");
         assert_eq!(by_ts(4)["detail"], "Measured by the CPU area sensor.");
         assert_eq!(by_ts(5)["title"], "Kestrel started");
-        assert_eq!(by_ts(5)["detail"], "Process 42, wsl mode.");
+        assert_eq!(by_ts(5)["detail"], "Process 42, WSL mode.");
         assert_eq!(
             by_ts(6)["title"],
             "Gagal: something odd",

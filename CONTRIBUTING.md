@@ -36,22 +36,37 @@ and `scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel` (needs zig: `mak
 
 ## UI changes: run the layout audit
 
-`scripts/ui-audit.js` checks the layout rules in DESIGN.md section 14 (balanced
-rows, raw identifiers, long tables, overlaps, cut-off text, the other language).
-It only reads the page.
+`scripts/ui-audit.js` checks the layout rules in DESIGN.md section 14. It only
+reads the page; it is a helper, not the judge: look at every screenshot too.
+
+| Result | Rule | What it catches |
+|---|---|---|
+| `balanced`, `rows`, `worstGap` | R1 | a card or column ending far above its neighbours (stacked items in one grid column count as one column) |
+| `blankBands` | R1 | a large empty rectangle inside one card or panel, e.g. a gauge far from its own labels |
+| `blankBelow`, `scrollerBlank` | R4 | blank viewport or card space while a scroller still hides rows |
+| `hiddenColumns` | R4 | table columns outside or cut by the visible scroll box (a wrapper with `data-keep="N"` only needs its first N columns in view) |
+| `clippedCells` | R5 | table cell text cut without an ellipsis |
+| `overlaps`, `chartOverlaps` | R5 | overlapping text; chart text (axis labels, values) crossed by a line, bar or dot |
+| `truncated` | R5 | cut-off text with no title, tooltip or expand button |
+| `orphans` | R5 | a number and its unit split over two lines ("36.8 / GiB") |
+| `tabStrip` | R5 | a tab strip cut off with no scroll cue |
+| `pageOverflow`, `cardOverflow` | R5 | horizontal overflow of the page or a card |
+| `rawIds` | R3 | API and counter names, ACPI/registry names, GUIDs, paths (`C:\`, `\\server\`, `/mnt/`), `.sys`/`.vhdx` files, bare `.wslconfig`, `key=value`, alert ids, `vmmemWSL` (even in data tables), `x86_64`, lowercase mode ids ("wsl mode") |
+| `langLeaks` | R5 | words of the other language; glossary terms, Indonesian loanwords (target, total, status, data, file…) and text in double quotes (another program's own label) are allowed |
 
 - **By hand:** open a tab of a test instance, paste the file into the browser
   console and read the returned object; `kestrelAudit()` runs it again after you
   switch tabs or resize.
 - **With Playwright:** pass the file's text to `page.evaluate(text)` (or the
-  MCP `browser_evaluate` tool) once per tab.
+  MCP `browser_evaluate` tool) once per tab. The page's CSP blocks injected
+  `<script>` tags, so evaluate the text rather than adding a script tag.
 
-Run it on every tab, with the Review dialog, the notifications panel and the
-palette open, at 1440, 1024 and 390 px, with `KESTREL_PLATFORM=wsl` and `linux`,
-and in both languages. Each result should show `balanced: true`, `blankBelow` 0
-and empty `overlaps`, `truncated`, `cardOverflow`, `rawIds` and `langLeaks`
-(the last two are heuristics: read what they report before changing text).
-Note a hash-only URL change does not reload the page: reload after editing `web/`.
+Run it on every tab, with the Review dialog, the "How to do it" dialog, the
+notifications panel and the palette open, at 1440, 1200, 1024 and 390 px, with
+`KESTREL_PLATFORM=wsl` and `linux`, and in both languages. Every list should be
+empty, `balanced` true and the numbers 0; the word lists are heuristics, so
+read what they report before changing text. A hash-only URL change does not
+reload the page: reload after editing `web/`.
 
 ## Pull requests
 

@@ -156,13 +156,16 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   "Scan", "Run", "Undo"). One primary per card.
 - **Fix row ("Suggested fixes"), one structure everywhere** (Command center,
   Suggested fixes tab, the WSL settings card): icon | title with its chips
-  ("Frees the most", "Stops WSL", "Admin (UAC)", "you do this by hand") on the
-  same line, optional summary, **one meta line** "estimate · risk · can / cannot
+  ("Frees the most", "Stops WSL", "Admin (UAC)" for every fix that needs admin
+  rights, manual ones included, "you do this by hand") on the same line, optional summary, **one meta line** "estimate · risk · can / cannot
   be undone", the plan's own `warning` | **one button on the right, centred on
   the row** (full width under 620px). The highlighted (largest) fix only changes
   the tint and takes the one dark button; it has no separate facts grid.
   "Approve & run" exists only in the dialog. "Frees the most" appears only when
-  it is true (largest `est_bytes` among two or more sized plans). Plain title
+  it is true (largest `est_bytes` among two or more sized plans), on the
+  Command center and the Suggested fixes tab alike. The meta line starts with
+  a capital letter. Other fix-shaped items (the package-cache clean-up on
+  Storage) use this same row, not a loose Review button. Plain title
   first; file names and config keys (`hiberfil.sys`, `autoMemoryReclaim`) are
   not in titles or summaries, they are in the Review dialog's command.
 - **Manual plans** (`manual: true`, e.g. the pagefile): button "How to do it";
@@ -172,7 +175,21 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   pending rows); "Undo" reverts a finished run that kept a backup.
 - **Table:** always inside `.table-wrap` (horizontal scroller); long cells
   truncate with a `title`. Sortable headers are buttons with `aria-sort`.
-  Long tables follow R4 (section 14).
+  Long tables follow R4 (section 14). The column with the long text takes the
+  spare width (`td.grow`), so text is not cut while space is left over; long
+  headers over short numbers wrap (`.wrap-head`). **Under 620 px tables are
+  stacked rows** (`table.t.stackable`): line 1 name + value or pill
+  (`s-main`, `s-val`), line 2 the details (`s-meta` with `data-k` labels,
+  `s-detail`), a button full width (`s-act`); empty cells are left out. Only
+  the Processes table scrolls sideways on a phone, with Name, CPU and Memory in
+  view (`data-keep="3"`). Top processes show App (process count under it) and
+  the one value the table is sorted by, plus "Other processes and the system".
+- **Tab strip:** when the seven tabs do not fit beside the brand and the
+  buttons they get a row of their own (the wordmark and the Search label are
+  hidden up to 1240 px); when they still do not fit (phones) the strip scrolls
+  with an edge fade and a chevron button on the side that has more tabs.
+- **Numbers and units** never split over two lines (no-break space in sizes,
+  °C, durations); `text-wrap: pretty` keeps one-word last lines away.
 - **Chart:** title states the question with its range ("Free space on C:,
   24 hours"); a series needs two readings, so a chart with fewer shows the
   "Collecting data" state instead of a lone dot on the axis (the free-space
@@ -180,6 +197,9 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   every language; y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
   steps, 20 °C steps); `role="img"` with the title and latest values as its
   name; column charts print each value when there are 10 columns or fewer.
+  Y-axis labels sit in a gutter left of the plot (measured per chart), so no
+  line or dot crosses them; axis text is 12 px. The daily-change chart waits
+  for two days of changes ("Needs at least two days of history").
   Process sparklines share one scale per column (CPU 0 to 100 %, RSS up to the
   column maximum).
 - **Review dialog:** native `<dialog>` + `showModal()`: background inert,
@@ -194,8 +214,11 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   time; while the alert is still open and says something else, a "Now: …" line
   shows the live text. "● = new since you last looked" explains the dots; the
   baseline stays fixed while the panel is open. Each item is a button that
-  opens its tab; "Open the log" for the rest.
-- **Health bars:** "Storage 17.1% free · aim for 20%+". Level from the alert
+  opens its tab; "Open the log" for the rest. Repeats of one alert fold into
+  one row: the latest text plus "×4 since 19:02".
+- **Health bars:** "Storage 17.1% free · aim for 20%+". They have their own
+  hero panel ("Health"); a card pill about the same number agrees with its bar
+  (the Windows memory card says "Below the 25% aim", not "Healthy"). Level from the alert
   thresholds; a bar that is fine by its alert but below its aim is amber and
   says "below the 20% aim".
 - **Briefing:** storage line, memory line, then **one "Do first: …" step** for
@@ -228,14 +251,18 @@ Rule: **one focal point per tab**, and **a figure appears once per screen**
 it against a target).
 
 - **Command center:** hero (left: "Today on this machine" briefing with its
-  "Do first" step, one "Needs attention" list of all alerts worst first, health
-  bars, "Made by fixed rules … no AI"; centre: storage drawing; right: "Memory
-  in use" gauge whose legend matches its segments and whose caption is the one
-  place that says "N free of M (x%)") → Suggested fixes (wide, the top fix plus
+  "Do first" step, one "Needs attention" list of all alerts worst first, "Made
+  by fixed rules … no AI"; centre: storage drawing; right: "Memory in use"
+  gauge whose legend (a name … value list) matches its segments and whose
+  caption is the one place that says "N free of M (x%)"; the "Health" panel
+  goes under the gauge or under the briefing, whichever keeps the side columns
+  level. The gauge, its 0 / total scale and its caption are one block. From
+  1240 px down the gauge and Health sit under the drawing (gauge | legend side
+  by side), under 980 px everything stacks with the briefing first) → Suggested fixes (wide, the top fix plus
   up to four more) beside a column of "Free space on C:, range" trend +
   Scheduled checks (tile = next run date; "Not run yet" / "next run in …"; the
-  hourly roll-up is "Tidy history (automatic)" with no Run button) → Recent
-  activity. When the fixes are much shorter than that column, Recent activity
+  hourly roll-up is "Tidy history (automatic)" with no Run button; the tile
+  is a calendar date, month over day) → Recent activity. When the fixes are much shorter than that column, Recent activity
   moves under the fixes with as many rows as fit (3 to 8); otherwise it takes a
   full row. "What fills C:" is not repeated here: the drawing already shows it.
   Under 980px the briefing comes first.
@@ -248,14 +275,22 @@ it against a target).
   configured; with fewer than two of those cards, each takes a full row) →
   folder scans side by side (categories by key; largest folders as an indented
   tree; caches indented under their total), their lists scrolling inside and
-  growing to the taller card. System files are named in words ("Paging file
+  growing to the taller card. A folder card with the row to itself splits into
+  two columns (stats and caches | largest folders). The WSL disks table keeps
+  each disk file's path in the name's tooltip; the system-files table is name
+  (with a state pill where there is one) | size, and the "Paging and
+  hibernation files" category uses the same live sizes. System files are named in words ("Paging file
   (pagefile)", "Hibernation file"); the path is in the tooltip.
 - **Memory:** "Who is using memory" gauge + segment bar beside the memory
-  history (the chart takes the gauge card's height) → host + WSL-inside cards →
-  "WSL settings (.wslconfig)" + CPU (per-core bars take the card's height) →
+  history (the chart takes the gauge card's height) → host + WSL-inside cards
+  (without WSL the host card pairs with CPU) → "WSL settings (.wslconfig)" +
+  CPU (numbers in a column beside the per-core bars, which take the card's
+  height; "over 90% busy" key when a bar is amber) →
   CPU history (full width) → top processes. The settings card lists plain names
   ("Memory limit", "Return idle memory"); the key, section and file path are in
-  the source tooltip. A card without its pair takes the whole row.
+  the source tooltip; a key that is not set shows the value measured inside
+  WSL ("not set: WSL default (4.0 GiB here)"). Stat grids pick a column count
+  that leaves no half-empty row. `vmmemWSL` reads "WSL virtual machine".
 - **Memory:** plain labels with the technical term second ("Promised to apps
   (commit)", "Linux file cache", "Room left under WSL's limit"); `.wslconfig`
   shows the WSL default worked out for this machine; CPU temperature lives on
@@ -327,6 +362,11 @@ Format: **cause + one action**.
   `KESTREL_PLATFORM=linux` too.
 - Plain words first, technical term second, in brackets: "Shrink Ubuntu's disk
   file (compact VHDX)", "Promised to apps (commit)".
+- Labels of another program (Windows' "Advanced", "Custom size") stay as that
+  program shows them, in double quotes, with a note in Indonesian that they are
+  Windows' own labels.
+- A volume without a letter is named in words: "the system disk (/)", "System
+  disk (/)" at the start of a title; mode ids are words too ("WSL mode").
 
 ### Locked glossary
 
@@ -368,6 +408,10 @@ Format: **cause + one action**.
 | Live | Terkini |
 | Collector / Helper | Pengumpul / Proses bantu |
 | Resolved | Teratasi |
+| File (never "berkas") | File |
+| Package manager | Pengelola paket |
+| Memory page | Halaman memori |
+| When WSL stops (not "shutdown") | Saat WSL dimatikan |
 
 ## 11. Responsive
 
@@ -432,10 +476,11 @@ Format: **cause + one action**.
 
 ## 14. Layout rules (owner-approved, 2026-11-30)
 
-Checked on every tab, the Review dialog, the notifications panel and the
-command palette, at 1440, 1024 and 390 px, in WSL mode and with
-`KESTREL_PLATFORM=linux`, in English and Indonesian. `scripts/ui-audit.js`
-measures R1, R3, R4 and R5 (see CONTRIBUTING.md).
+Checked on every tab, the Review and "How to do it" dialogs, the
+notifications panel and the command palette, at 1440, 1200, 1024 and 390 px,
+in WSL mode and with `KESTREL_PLATFORM=linux`, in English and Indonesian.
+`scripts/ui-audit.js` measures R1, R3, R4 and R5 (see CONTRIBUTING.md), and
+every screenshot is also looked at by eye.
 
 - **R1 balanced rows.** In any row no card ends more than about 120 px (or 25 %
   of the row) above its neighbours, and no column ends far above the column
@@ -448,7 +493,8 @@ measures R1, R3, R4 and R5 (see CONTRIBUTING.md).
   cards, table cards.
 - **R3 no raw identifiers as labels.** API names, ACPI and registry names,
   GUIDs, file paths, config keys, alert ids and process-internal names
-  (`\_TZ.THM0`, `vmmemWSL`, `autoMemoryReclaim`, `C:\pagefile.sys`, `mem-low`)
+  (`\_TZ.THM0`, `vmmemWSL`, `% Processor Utility`, `autoMemoryReclaim`,
+  `C:\pagefile.sys`, `docker_data.vhdx`, `{GUID}`, `x86_64`, `mem-low`)
   are never the visible label of anything. They go into the source tooltip's
   "Technical" line. Allowed as text: the glossary's technical terms in brackets
   after a plain name (section 10), user data (process names, commands and paths
@@ -461,6 +507,7 @@ measures R1, R3, R4 and R5 (see CONTRIBUTING.md).
 - **R5 clean text.** No words of the other language on a page (old log rows
   are translated when their wording is known); no cut-off text without a way to
   read it all (`title`, a tooltip or an expand button); no overlapping text,
-  dots or labels; no horizontal page overflow and no card wider than its
+  dots or labels (chart lines included); no number split from its unit; no
+  tab strip cut off without a scroll cue; no horizontal page overflow and no card wider than its
   column.
 

@@ -75,7 +75,11 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
         "collector.started" => (
             tr!("Kestrel started", "Kestrel dimulai"),
             match a["mode"].as_str() {
-                Some(m) => tr!("Process {}, {} mode.", "Proses {}, mode {}.", a["pid"], m),
+                Some(m) => {
+                    // Mode name in words ("WSL mode"), never the lowercase id.
+                    let m = mode.map(|x| x.label()).unwrap_or(m);
+                    tr!("Process {}, {m} mode.", "Proses {}, mode {m}.", a["pid"])
+                }
                 None => tr!("Process {}.", "Proses {}.", a["pid"]),
             },
         ),
@@ -205,8 +209,8 @@ const OLD_TEXTS: &[OldText] = &[
     OldText {
         en_in: &["vmmemWSL is larger than the real use inside the VM; autoMemoryReclaim is not set in .wslconfig."],
         id_in: &["vmmemWSL lebih besar dari pemakaian nyata di dalam VM; autoMemoryReclaim belum diatur di .wslconfig."],
-        en: "WSL holds more memory than Linux uses inside; automatic memory return is not set in .wslconfig.",
-        id: "WSL menahan memori lebih banyak dari yang dipakai Linux; pengembalian memori otomatis belum diatur di .wslconfig.",
+        en: "WSL holds more memory than Linux uses inside; automatic memory return is not set in WSL's settings (.wslconfig).",
+        id: "WSL menahan memori lebih banyak dari yang dipakai Linux; pengembalian memori otomatis belum diatur di pengaturan WSL (.wslconfig).",
         numeric: false,
     },
     OldText { en_in: &["Commit at {}% of the limit"], id_in: &["Commit {}% dari batas"], en: "Apps were promised {}% of the memory limit", id: "Aplikasi dijanjikan {}% dari batas memori", numeric: false },

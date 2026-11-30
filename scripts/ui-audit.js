@@ -1,22 +1,32 @@
-// Kestrel UI audit (layout rules R1, R3, R4, R5 in DESIGN.md section 14).
+// Kestrel UI audit (layout rules R1 to R5 in DESIGN.md section 14).
 //
 // Paste into the browser console on a dashboard tab, or pass the file's text
 // to Playwright's page.evaluate / browser_evaluate. It defines
-// window.kestrelAudit(opts) and returns kestrelAudit() for the visible tab.
-// Plain JS, no dependencies; it only reads the page.
+// window.kestrelAudit(opts) and returns kestrelAudit() for the visible tab
+// (or for the open dialog / notifications panel). Plain JS, no dependencies;
+// it only reads the page. It is a helper: look at the page as well.
 //
-// Result:
-//   rows        R1: per grid row, the empty space at the bottom of each item
-//               compared with the tallest item of the row (px), worst first
-//   worstGap    the largest of those gaps; `balanced` is false when any gap is
-//               over 120 px, or over 25 % of the row height (and over 48 px)
-//   blankBelow  R4: px of viewport left blank under the footer while an inner
-//               scroller still hides rows (should be about 0)
-//   overlaps    R5: pairs of visible text boxes that overlap
-//   truncated   R5: cut-off text with no title, tooltip or expand button
+// Result (every list should be empty, `balanced` true, numbers 0):
+//   rows          R1: per grid row, the empty space at the bottom of each item
+//                 compared with the tallest item of the row (px), worst first
+//   worstGap      the largest of those gaps; `balanced` is false when any gap is
+//                 over 120 px, or over 25 % of the row height (and over 48 px)
+//   blankBands    R1: a large empty area inside one card or panel (not only at
+//                 its bottom), e.g. a gauge far from its own labels
+//   blankBelow    R4: px of viewport left blank under the footer while an inner
+//                 scroller still hides rows
+//   scrollerBlank R4: a card with blank space while its scroller hides rows
+//   hiddenColumns R4: table columns outside (or cut by) the visible scroll box;
+//                 a wrapper with data-keep="N" only needs its first N columns in view
+//   clippedCells  R5: table cells whose text is cut without an ellipsis
+//   overlaps      R5: pairs of visible text boxes that overlap
+//   chartOverlaps R5: chart text (axis labels, values) crossed by a line, bar or dot
+//   truncated     R5: cut-off text with no title, tooltip or expand button
+//   orphans       R5: a number and its unit split over two lines ("36.8 / GiB")
+//   tabStrip      R5: a tab strip that is cut off with no scroll cue
 //   pageOverflow / cardOverflow   R5: horizontal overflow of the page / of a card
-//   rawIds      R3: visible text that looks like an API, path, key or alert id
-//   langLeaks   R5: words of the other language on the page (heuristic; check by eye)
+//   rawIds        R3: visible text that looks like an API, path, key, file or id
+//   langLeaks     R5: words of the other language (glossary terms allowed)
 (() => {
   const SKIP = ".sr-only, .src-tip, .chart-tip, .toast-zone, [hidden], dialog:not([open])";
   const visible = (el) => {
@@ -32,7 +42,8 @@
   const label = (el) => {
     const id = el.id ? `#${el.id}` : "";
     const cls = typeof el.className === "string" ? el.className.split(/\s+/).filter(Boolean).slice(0, 2).map((c) => `.${c}`).join("") : "";
-    const title = el.querySelector?.(".card-title, .brief-title, h2, h3")?.textContent?.trim().slice(0, 40) || "";
+    const head = el.closest?.(".card, .panel")?.querySelector(".card-title, .brief-title, h2, h3");
+    const title = (el.querySelector?.(".card-title, .brief-title, h2, h3") || head)?.textContent?.trim().slice(0, 40) || "";
     return `${el.tagName.toLowerCase()}${id}${cls}${title ? ` "${title}"` : ""}`;
   };
   // Bottom of the clip box an element is drawn in (scrollers cut their content).
@@ -86,10 +97,19 @@
         const bottom = Math.max(...grp.items.map((k) => k.getBoundingClientRect().bottom));
         const height = bottom - grp.top;
         if (height < 120) continue;
+        // An item with more grid items under it in the same column (a stacked
+        // column, e.g. the hero's gauge over its health panel) ends where the
+        // lowest of them ends.
+        const below = (k) => {
+          const r = k.getBoundingClientRect();
+          return kids.filter((o) => { const q = o.getBoundingClientRect(); return o !== k && q.top >= r.bottom - 4 && q.left < r.right - 4 && q.right > r.left + 4; });
+        };
+        const colBottom = Math.max(...grp.items.flatMap((k) => [k, ...below(k)].map((o) => o.getBoundingClientRect().bottom)));
         const items = grp.items.map((k) => {
-          const cs = getComputedStyle(k);
+          const last = [k, ...below(k)].sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
+          const cs = getComputedStyle(last);
           const pad = parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth);
-          const gap = Math.max(0, Math.round(bottom - pad - contentBottom(k)));
+          const gap = Math.max(0, Math.round(Math.max(bottom, colBottom) - pad - contentBottom(last)));
           return { item: label(k), gap };
         });
         const worst = Math.max(...items.map((x) => x.gap));
@@ -101,6 +121,7 @@
     return out.sort((a, b) => b.worst - a.worst);
   }
 
+  // ---------- text boxes ----------
   function textBoxes(root) {
     const boxes = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -110,9 +131,8 @@
       const el = n.parentElement;
       if (!el || !visible(el)) continue;
       range.selectNodeContents(n);
-      const clipB = clipBottom(el, document.body);
       // Clip to every scrolling or hidden-overflow ancestor.
-      let clip = { l: -Infinity, t: -Infinity, r: Infinity, b: clipB };
+      const clip = { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity };
       for (let p = el; p && p !== document.body; p = p.parentElement) {
         const cs = getComputedStyle(p);
         if (cs.overflowX !== "visible") { const r = p.getBoundingClientRect(); clip.l = Math.max(clip.l, r.left); clip.r = Math.min(clip.r, r.right); }
@@ -155,6 +175,55 @@
     return found;
   }
 
+  // (a) Chart text crossed by a data mark: sample each line/area path every
+  // ~2 px (screen space) and test the points against every <text> box.
+  function chartOverlaps(root) {
+    const out = [];
+    for (const svg of root.querySelectorAll("svg")) {
+      if (!visible(svg) || svg.closest(".hero-scene")) continue;
+      const texts = [...svg.querySelectorAll("text")].filter((x) => x.textContent.trim()).map((x) => {
+        const r = x.getBoundingClientRect();
+        return { x, r: { l: r.left + 1, t: r.top + 1, r: r.right - 1, b: r.bottom - 1 } };
+      }).filter((x) => x.r.r > x.r.l && x.r.b > x.r.t);
+      if (!texts.length) continue;
+      const marks = [...svg.querySelectorAll("path, polyline, circle, rect")].filter((m) => {
+        if (m.closest("[visibility=hidden]") || m.getAttribute("visibility") === "hidden") return false;
+        const fill = m.getAttribute("fill"), stroke = m.getAttribute("stroke");
+        // Hover targets are transparent; the light area under a line is drawn
+        // under the labels on purpose (opacity .1) and does not hide them.
+        if ((fill === "transparent" || fill === "none") && (!stroke || stroke === "none")) return false;
+        if (Number(m.getAttribute("opacity") || 1) < 0.3) return false;
+        return true;
+      });
+      const hit = new Set();
+      for (const m of marks) {
+        const ctm = m.getScreenCTM();
+        if (!ctm) continue;
+        let pts = [];
+        if (m.tagName === "circle" || m.tagName === "rect") {
+          const r = m.getBoundingClientRect();
+          pts = [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]];
+        } else if (typeof m.getTotalLength === "function") {
+          let len = 0;
+          try { len = m.getTotalLength(); } catch { continue; }
+          const step = Math.max(1, 2 / Math.max(1e-6, Math.abs(ctm.a)));
+          for (let d = 0; d <= len; d += step) {
+            const p = m.getPointAtLength(d);
+            pts.push([ctm.a * p.x + ctm.c * p.y + ctm.e, ctm.b * p.x + ctm.d * p.y + ctm.f]);
+          }
+        }
+        for (const t of texts) {
+          if (hit.has(t.x)) continue;
+          if (pts.some(([x, y]) => x > t.r.l && x < t.r.r && y > t.r.t && y < t.r.b)) {
+            hit.add(t.x);
+            out.push(`${label(svg.closest(".card, .panel") || svg)}: "${t.x.textContent.trim()}" crossed by a ${m.tagName}`);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   function truncated(root) {
     const out = [];
     for (const el of root.querySelectorAll("*")) {
@@ -169,41 +238,194 @@
     return out;
   }
 
+  // (b) Columns outside or cut by a table's horizontal scroll box, and cells
+  // whose text is clipped without an ellipsis.
+  function tableColumns(root) {
+    const hidden = [], clipped = [];
+    for (const wrap of root.querySelectorAll(".table-wrap")) {
+      if (!visible(wrap)) continue;
+      const table = wrap.querySelector("table");
+      if (!table) continue;
+      const box = wrap.getBoundingClientRect();
+      const keep = Number(wrap.dataset.keep || Infinity);
+      const head = table.tHead?.rows[0] || table.rows[0];
+      if (head && wrap.scrollWidth > wrap.clientWidth + 1) {
+        const cut = [];
+        [...head.cells].forEach((c, i) => {
+          if (i >= keep || !visible(c)) return;
+          const r = c.getBoundingClientRect();
+          if (r.left >= box.right - 4 || r.right <= box.left + 4) cut.push(`"${c.textContent.trim() || `#${i + 1}`}" hidden`);
+          else if (r.right > box.right + 1 || r.left < box.left - 1) cut.push(`"${c.textContent.trim() || `#${i + 1}`}" cut`);
+        });
+        // Body cells too (a header can fit while its values are wider).
+        for (const row of [...table.tBodies[0]?.rows || []].slice(0, 30)) {
+          [...row.cells].forEach((c, i) => {
+            if (i >= keep || !visible(c)) return;
+            const r = c.getBoundingClientRect();
+            if (r.left < box.right - 4 && r.right > box.right + 1) cut.push(`cell "${c.textContent.trim().slice(0, 24)}" cut`);
+          });
+        }
+        if (cut.length) hidden.push(`${label(wrap)}: ${[...new Set(cut)].slice(0, 6).join(", ")}`);
+      }
+      for (const c of table.querySelectorAll("td, th")) {
+        if (!visible(c)) continue;
+        for (const el of [c, ...c.querySelectorAll("*")]) {
+          if (!el.textContent.trim() || el.scrollWidth <= el.clientWidth + 1) continue;
+          const cs = getComputedStyle(el);
+          if (cs.overflowX === "visible" || cs.textOverflow === "ellipsis") continue;
+          clipped.push(`${label(wrap)}: "${el.textContent.trim().slice(0, 40)}"`);
+        }
+      }
+    }
+    return { hidden, clipped: [...new Set(clipped)] };
+  }
+
+  // (c) Large blank areas inside a card or panel: content boxes go on a 12 px
+  // grid and the largest empty rectangle is measured.
+  // Rows (table rows, fix rows, bar rows) count as filled across their width:
+  // the space between a name and its value is not a blank area.
+  const CONTENT = "svg, img, canvas, input, select, textarea, button, .segbar, .hbar-track, .sw, .pill, .tag, .skel, pre, .badge, .chart-box > div, tr, .fix, .bar-list .row, .consumer, .maint, .attn, .hbar, .list-item, .toolbar, .pager, .state";
+  function blankBands(root) {
+    const out = [];
+    const range = document.createRange();
+    for (const card of root.querySelectorAll(".card, .panel")) {
+      if (!visible(card) || card.querySelector(".card, .panel")) continue;
+      const cr = card.getBoundingClientRect();
+      const cs = getComputedStyle(card);
+      const L = cr.left + parseFloat(cs.paddingLeft), T = cr.top + parseFloat(cs.paddingTop);
+      const R = cr.right - parseFloat(cs.paddingRight), B = cr.bottom - parseFloat(cs.paddingBottom);
+      if (R - L < 200 || B - T < 160) continue;
+      const step = 12, cols = Math.ceil((R - L) / step), rowsN = Math.ceil((B - T) / step);
+      const grid = Array.from({ length: rowsN }, () => new Uint8Array(cols));
+      const mark = (r) => {
+        const x0 = Math.max(0, Math.floor((r.left - L) / step)), x1 = Math.min(cols - 1, Math.floor((r.right - L - 0.5) / step));
+        const y0 = Math.max(0, Math.floor((r.top - T) / step)), y1 = Math.min(rowsN - 1, Math.floor((r.bottom - T - 0.5) / step));
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) grid[y][x] = 1;
+      };
+      for (const el of card.querySelectorAll(CONTENT)) if (visible(el) && !el.closest("svg svg")) mark(el.getBoundingClientRect());
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.textContent.trim() || !visible(n.parentElement) || n.parentElement.closest("svg")) continue;
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) mark(r);
+      }
+      // Largest empty rectangle (histogram method).
+      const h = new Array(cols).fill(0);
+      let best = { area: 0 };
+      for (let y = 0; y < rowsN; y++) {
+        for (let x = 0; x < cols; x++) h[x] = grid[y][x] ? 0 : h[x] + 1;
+        const st = [];
+        for (let x = 0; x <= cols; x++) {
+          const cur = x === cols ? 0 : h[x];
+          let start = x;
+          while (st.length && st[st.length - 1][1] >= cur) {
+            const [sx, sh] = st.pop();
+            const area = sh * (x - sx);
+            if (area > best.area) best = { area, x: sx, w: x - sx, h: sh, y: y - sh + 1 };
+            start = sx;
+          }
+          st.push([start, cur]);
+        }
+      }
+      if (!best.area) continue;
+      const w = best.w * step, hh = best.h * step;
+      const atBottom = best.y + best.h >= rowsN;
+      // A short band at the very bottom is R1's business (row balance).
+      const big = atBottom ? w >= (R - L) * 0.5 && hh >= 200 : w >= 240 && hh >= 120;
+      if (big) out.push(`${label(card)}: ${w}×${hh} px blank ${atBottom ? "at the bottom" : `at ${best.x * step},${best.y * step}`}`);
+    }
+    return out;
+  }
+
+  // (f) A number and its unit on two lines.
+  const UNIT = /(\d[\d.,]*)([   ])(GiB|MiB|KiB|TiB|GB|MB|°C|%|h|min|s|d|jam|mnt|dtk|hari|W|Wh)(?![\p{L}])/gu;
+  function orphans(root) {
+    const out = [];
+    const range = document.createRange();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const txt = n.textContent;
+      if (!/\d/.test(txt) || !visible(n.parentElement) || n.parentElement.closest("svg, pre")) continue;
+      for (const m of txt.matchAll(UNIT)) {
+        range.setStart(n, m.index);
+        range.setEnd(n, m.index + m[0].length);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+        if (tops.size > 1) out.push(`${label(n.parentElement)}: "${m[0].replace(/\s/g, " ")}" breaks over two lines`);
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  // (g) A tab strip cut off without a scroll cue.
+  function tabStrip() {
+    const out = [];
+    for (const list of document.querySelectorAll("[role=tablist]")) {
+      if (!visible(list) || list.scrollWidth <= list.clientWidth + 2) continue;
+      const nav = list.parentElement;
+      const cue = nav && [...nav.querySelectorAll(".tab-cue")].some(visible);
+      const box = list.getBoundingClientRect();
+      const cut = [...list.querySelectorAll("[role=tab]")].filter((t) => { const r = t.getBoundingClientRect(); return r.right > box.right + 1 || r.left < box.left - 1; }).map((t) => t.textContent.trim());
+      if (!cue) out.push(`tabs cut off with no cue: ${cut.join(", ")}`);
+    }
+    return out;
+  }
+
+  // ---------- words ----------
   // Visible text only: no tooltips, no code, no user data (process table, paths, folder lists).
   const DATA = "pre, code, .mono, #pr-table, .tech-line, [data-raw]";
-  function visibleText(root) {
+  function visibleText(root, data = DATA) {
     const parts = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const el = n.parentElement;
       const txt = n.textContent.trim();
-      if (!txt || !el || el.closest(DATA) || !visible(el)) continue;
+      if (!txt || !el || (data && el.closest(data)) || !visible(el)) continue;
       parts.push({ el, txt });
     }
     return parts;
   }
+  // (d) Raw identifiers: API names, ACPI / registry names, GUIDs, paths, files,
+  // config keys, alert ids, internal process names, CPU arch ids, mode ids.
   const RAW = [
-    /\\_TZ|\bTHM\d|\bacpitz\b/, /\b[A-Z][a-z]+[A-Z]\w*(Ex|W)?\(/, /\bull[A-Z]\w+/, /\bIOCTL_|\bNtQuery|\bPDH\b|\/proc\//,
-    /\b[A-Z]:\\\S+/, /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i, /\w__\w/, /\b[a-z]+[A-Z]\w*=\w/,
-    /\b(mem-low|vm-cache|cpu-temp|commit-high|wsl-swap|stale-swap|docker-reclaim|disk-free-\w+|reclaim-[\w.-]+|battery-low|ssd-\w+)\b/,
-    /\bvmmem\w*/, /\b(sys|host|vmmem|wsl)\.\w+\.\w+/, /\bhiberfil\.sys\b|\bpagefile\.sys\b/, /\bbuff\/cache\b/, /\bautoMemoryReclaim\b|\bsparseVhd\b/,
+    /\\_TZ|\b_TZ\.|\bTHM\d|\bacpitz\b/, /\b[A-Z][a-z]+[A-Z]\w*(Ex|W)?\(/, /\bull[A-Z]\w+/, /\bIOCTL_|\bNtQuery|\bPDH\b|\/proc\//,
+    /\b[A-Z]:\\\S*/, /\\\\[\w$.-]+\\/, /\w\\\w+\\/, /\/mnt\/\w/, /\{[0-9a-f]{8}-?[0-9a-f]{4}/i, /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i,
+    /\w__\w/, /\b[a-z]+[A-Z]\w*\s?=\s?\w/, /^\s*\[?\w+\]?\s?=\s?\S/, /\b(memory|swap|processors|sparseVhd|autoMemoryReclaim)=\S/,
+    /\b(mem-low|vm-cache|cpu-temp|commit-high|wsl-swap|stale-swap|docker-reclaim|disk-free-\w+|reclaim-[\w.-]+|battery-low|battery-health|ssd-\w+|virtual-headroom-[\w.-]+)\b/,
+    /\bvmmem\w*/i, /\b(sys|host|vmmem|wsl)\.\w+\.\w+/, /\b\w+\.sys\b/i, /\b\w+\.vhdx\b/i, /(?<!\()\.wslconfig\b/, /\bbuff\/cache\b/,
+    /\bautoMemoryReclaim\b|\bsparseVhd\b/, /% Processor Utility|\\Processor Information|\\Thermal Zone/,
+    /\b(x86_64|aarch64|amd64)\b/, /\b(wsl|linux|windows|macos) mode\b/, /\bmode (wsl|linux|windows|macos)\b/,
   ];
+  // Raw names that are wrong even inside user-data tables (internal VM process names).
+  const RAW_ALWAYS = [/\bvmmem\w*/i];
   function rawIds(root) {
     const out = [];
     for (const { el, txt } of visibleText(root)) {
       const re = RAW.find((r) => r.test(txt));
       if (re) out.push(`${label(el)}: "${txt.slice(0, 70)}"`);
     }
+    for (const { el, txt } of visibleText(root, "pre, code, #pr-table, .tech-line")) {
+      if (RAW_ALWAYS.some((r) => r.test(txt))) out.push(`${label(el)}: "${txt.slice(0, 70)}"`);
+    }
     return [...new Set(out)];
   }
-  const ID_WORDS = /\b(yang|dan|untuk|tidak|belum|sebelumnya|kembali|menahan|hanya|dengan|dari|pada|bisa|ruang|perlu|dicek|sekitar|memori|penyimpanan|terpakai|bebas|lebih|besar|kecil|teratasi|catatan)\b/i;
-  const EN_WORDS = /\b(the|and|with|free|used|back|since|from|this|that|your|will|into|last|next|every|about|only|space|memory|storage|available|warning|healthy|review|close|resolved|was|of|in use|not)\b/i;
+  // (e) Words of the other language. Glossary terms that stay as they are in
+  // Indonesian (DESIGN.md section 10) and loanwords that are plain Indonesian
+  // (target, total, status, detail, normal, data, file, folder, info) are
+  // removed before matching.
+  const ID_KEEP = /\b(wsl --shutdown|Docker Desktop|Docker|Storage Cleaner|Recycle Bin|Task Manager|VS Code|Program Files|ProgramData|AppData|Users|Windows|Linux|macOS|Kestrel|Command Kestrel|Ubuntu[\w.-]*|VHDX|WSL|swap|cache|commit|pagefile|working set|RSS|PID|SMART|NVMe|distro|sparse|df|OOM|SSD|CPU|RAM|USB|NTFS|ext4|OK|\.wslconfig|Sparse VHD|build|container|image|volume|log|online|offline|target|total|status|detail|normal|data|file|folder|info|media)\b/gi;
+  const EN_WORDS = /\b(the|and|with|from|this|that|your|will|into|since|last|next|every|about|only|space|memory|storage|available|warning|healthy|review|close|resolved|was|were|not|free|used|back|in use|run|runs|running|scan|scanned|check|checked|open|show|more|less|total|size|usage|today|hours?|minutes?|days?|ago|now|new|none|other|settings|limit|apps?|stopped|started|failed|done|pending|cancel|undo|approve|start|stop|shrink|clean|cleanup|package|manager|pages?|shutdown|restart|default|enabled|disabled|errors?|disk file|can be|cannot|frees?|left|full|empty|hot|warm|normal|charging|plugged|battery|health|temperature|processes|process|fix(es)?|suggested|scheduled|alerts?|details?|events?|type|level|time|status|result|version|update[sd]?|share|inside|outside|under|over|below|above|aim|target|only|here|there)\b/i;
+  const ID_WORDS = /\b(yang|dan|untuk|tidak|belum|sebelumnya|kembali|menahan|hanya|dengan|dari|pada|bisa|ruang|perlu|dicek|sekitar|memori|penyimpanan|terpakai|bebas|lebih|besar|kecil|teratasi|catatan|sedang|sudah|akan|jalankan|pindai|tinjau|berikutnya|terakhir|lalu|lagi|jam|menit|hari|baterai|suhu|aplikasi|perbaikan|peringatan|kosong|penuh|berjalan|dimatikan|tertahan|siap|sejak|kali|mati|nyala|ini|itu|di|ke|atau|saat|setelah|sebelum)\b/i;
   function langLeaks(root) {
     const id = (document.documentElement.lang || "en").startsWith("id");
-    const re = id ? EN_WORDS : ID_WORDS;
     const out = [];
     for (const { el, txt } of visibleText(root)) {
-      const m = txt.match(re);
+      // An element marked with its own language (the EN / ID toggle) is fine.
+      const own = el.closest("[lang]");
+      if (own && own !== document.documentElement) continue;
+      // Text in double quotes is a quoted label of another program (Windows' own
+      // "Advanced", "Custom size"), allowed when it is visibly quoted.
+      const text = id ? txt.replace(/["\u201c][^"\u201d]+["\u201d]/g, " ").replace(ID_KEEP, " ") : txt;
+      const m = text.match(id ? EN_WORDS : ID_WORDS);
       if (m) out.push(`${label(el)}: "${m[0]}" in "${txt.slice(0, 60)}"`);
     }
     return [...new Set(out)];
@@ -216,9 +438,10 @@
     const root = opts.root ? document.querySelector(opts.root) : dlg || notif || document.querySelector(".app");
     // With a dialog or popover open, measure that layer only.
     const layer = dlg || notif;
-    const r = rows(layer || view || root);
+    const scope = layer || view || root;
+    const r = rows(scope);
     const pageOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-    const cardOverflow = [...(layer || view || root).querySelectorAll(".card, .panel")].filter(visible)
+    const cardOverflow = [...scope.querySelectorAll(".card, .panel")].filter(visible)
       .filter((c) => c.scrollWidth > c.clientWidth + 1).map(label);
     // R4: viewport left blank under the footer while a scroller hides content.
     const footer = document.querySelector(".footer");
@@ -226,7 +449,7 @@
     const scrollers = [...(view || root).querySelectorAll("*")].filter((el) => visible(el) && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 4);
     // The frame's own bottom margin is not blank space.
     const end = Math.max(footer?.getBoundingClientRect().bottom || 0, app?.getBoundingClientRect().bottom || 0) + (app ? parseFloat(getComputedStyle(app).marginBottom) : 0);
-    const blankBelow = scrollers.length && document.documentElement.scrollHeight <= innerHeight + 1 ? Math.max(0, Math.round(innerHeight - end)) : 0;
+    const blankBelow = !layer && scrollers.length && document.documentElement.scrollHeight <= innerHeight + 1 ? Math.max(0, Math.round(innerHeight - end)) : 0;
     const scrollerBlank = scrollers.map((el) => {
       const card = el.closest(".card");
       if (!card) return null;
@@ -235,13 +458,20 @@
       const gap = Math.round(card.getBoundingClientRect().bottom - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth) - contentBottom(card));
       return gap > 60 ? `${label(el)}: ${gap} px blank in its card while it hides rows` : null;
     }).filter(Boolean);
+    const cols = tableColumns(scope);
     return {
       tab: location.hash, width: innerWidth, lang: document.documentElement.lang,
       worstGap: r.length ? r[0].worst : 0, balanced: !r.some((x) => x.bad),
       rows: r.filter((x) => x.worst > 24).slice(0, 8),
+      blankBands: blankBands(scope).slice(0, 10),
       blankBelow, scrollerBlank,
+      hiddenColumns: cols.hidden.slice(0, 10),
+      clippedCells: cols.clipped.slice(0, 10),
       overlaps: overlaps(root).slice(0, 15),
+      chartOverlaps: chartOverlaps(scope).slice(0, 15),
       truncated: truncated(root).slice(0, 15),
+      orphans: orphans(root).slice(0, 15),
+      tabStrip: layer ? [] : tabStrip(),
       pageOverflow, cardOverflow,
       rawIds: rawIds(root).slice(0, 20),
       langLeaks: langLeaks(root).slice(0, 20),

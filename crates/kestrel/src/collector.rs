@@ -21,7 +21,13 @@ const HOUR_MS: u64 = 3_600_000;
 
 /// Compute the analysis from the current state.
 pub fn current_analysis(ctx: &Ctx) -> (Analysis, Extras) {
-    let ex = ctx.extras.read().map(|e| e.clone()).unwrap_or_default();
+    let mut ex = ctx.extras.read().map(|e| e.clone()).unwrap_or_default();
+    // Open alerts keep their hysteresis band (see analysis::hold_ms).
+    ex.open_alerts = ctx
+        .open_alerts
+        .read()
+        .map(|o| o.clone())
+        .unwrap_or_default();
     let st = ctx.state.read().map(|s| s.clone()).unwrap_or_default();
     (analyze(&st, &ctx.cfg, &ex, ctx.mode), ex)
 }
@@ -772,16 +778,28 @@ pub fn slope(points: &[(f64, f64)]) -> Option<f64> {
 }
 
 fn compute_extras(ctx: &Ctx) {
-    let now = now_ms();
-    let week = now - 7 * 24 * HOUR_MS;
-    let free = ctx
-        .db
-        .history("sys.free", week, now, 300)
-        .unwrap_or_default();
-    let mut ex = Extras::default();
+    let ex = extras_from_db(&ctx.db, now_ms());
+    if let Ok(mut e) = ctx.extras.write() {
+        *e = ex;
+    }
+}
+
+/// Values derived from stored history. Also run once at startup, so the first
+/// page after a restart already knows how much history exists.
+pub fn extras_from_db(db: &crate::db::Db, now: u64) -> Extras {
+    let week = now.saturating_sub(7 * 24 * HOUR_MS);
+    let free = db.history("sys.free", week, now, 300).unwrap_or_default();
+    let mut ex = Extras {
+        // From the oldest stored reading, not from the first one of this run.
+        history_hours: db
+            .oldest_reading()
+            .map(|t| now.saturating_sub(t) as f64 / HOUR_MS as f64)
+            .unwrap_or(0.0),
+        ..Extras::default()
+    };
     if let (Some(first), Some(last)) = (free.first(), free.last()) {
-        ex.history_hours = (last.ts - first.ts) as f64 / HOUR_MS as f64;
-        if ex.history_hours >= 6.0 {
+        let span = (last.ts - first.ts) as f64 / HOUR_MS as f64;
+        if span >= 6.0 {
             let pts: Vec<(f64, f64)> = free.iter().map(|p| (p.ts as f64, p.avg)).collect();
             if let Some(s) = slope(&pts) {
                 let per_day = s * 24.0 * HOUR_MS as f64;
@@ -792,8 +810,7 @@ fn compute_extras(ctx: &Ctx) {
             }
         }
     }
-    let used = ctx
-        .db
+    let used = db
         .history("wsl.mem.used", week, now, 2000)
         .unwrap_or_default();
     if used.len() >= 20 {
@@ -801,9 +818,7 @@ fn compute_extras(ctx: &Ctx) {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         ex.wsl_used_p95 = v.get(((v.len() as f64) * 0.95) as usize).copied();
     }
-    if let Ok(mut e) = ctx.extras.write() {
-        *e = ex;
-    }
+    ex
 }
 
 fn sync_alerts(ctx: &Ctx) {
@@ -813,7 +828,13 @@ fn sync_alerts(ctx: &Ctx) {
         .iter()
         .map(|a| (a.id.clone(), a.level.to_string()))
         .collect();
-    if let Ok((new, gone)) = ctx.db.sync_alerts(&current) {
+    let res = ctx
+        .db
+        .sync_alerts(&current, |id| crate::analysis::hold_ms(id, &ctx.cfg));
+    if let Ok(mut o) = ctx.open_alerts.write() {
+        *o = ctx.db.open_alerts();
+    }
+    if let Ok((new, gone)) = res {
         if !new.is_empty() {
             // Store each new alert's text in both languages (rare: only on change).
             let en = crate::i18n::with_lang("en", || current_analysis(ctx).0);
@@ -862,6 +883,24 @@ mod tests {
         assert_eq!(v["rules"].as_array().unwrap().len(), 3);
         assert_eq!(v["rules"][1]["note"], "close chrome to clean");
         assert!((ju(&v, "/auto_bytes").unwrap() as f64 / GIB - 7.53).abs() < 0.01);
+    }
+
+    #[test]
+    fn history_hours_come_from_the_oldest_reading_at_startup() {
+        let db = crate::db::Db::memory();
+        let now = 100 * HOUR_MS;
+        assert_eq!(extras_from_db(&db, now).history_hours, 0.0);
+        // 33 h old reading, nothing recent: the first page after a start says 33 h.
+        db.insert_samples(now - 33 * HOUR_MS, &[("sys.free".into(), 5.0)])
+            .unwrap();
+        db.insert_samples(now - HOUR_MS, &[("host.cpu".into(), 1.0)])
+            .unwrap();
+        let ex = extras_from_db(&db, now);
+        assert!((ex.history_hours - 33.0).abs() < 1e-9);
+        assert!(
+            ex.disk_full_days.is_none(),
+            "one free-space point: no projection"
+        );
     }
 
     #[test]

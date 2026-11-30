@@ -125,6 +125,12 @@ pub struct Thresholds {
     pub disk_full_days_watch: f64,
     pub docker_reclaimable_gib_watch: f64,
     pub stale_swap_gib_info: f64,
+    /// A CPU temperature alert stays open until the reading is this many °C
+    /// below `cpu_temp_c_watch` (hysteresis, so 89/91 °C does not flap).
+    pub cpu_temp_resolve_margin_c: f64,
+    /// Temperature and memory/cache alerts resolve only after their condition
+    /// has been clear for this many minutes.
+    pub alert_resolve_minutes: f64,
 }
 
 impl Default for Thresholds {
@@ -154,6 +160,8 @@ impl Default for Thresholds {
             disk_full_days_watch: 14.0,
             docker_reclaimable_gib_watch: 5.0,
             stale_swap_gib_info: 1.0,
+            cpu_temp_resolve_margin_c: 5.0,
+            alert_resolve_minutes: 10.0,
         }
     }
 }

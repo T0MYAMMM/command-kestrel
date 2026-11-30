@@ -21,6 +21,8 @@ pub struct Ctx {
     pub procs: Mutex<ProcTracker>,
     pub extras: RwLock<Extras>,
     pub running_jobs: Mutex<HashSet<String>>,
+    /// Ids of open alerts (raised and not yet resolved), for hysteresis.
+    pub open_alerts: RwLock<Vec<String>>,
 }
 
 impl Ctx {
