@@ -30,7 +30,7 @@ jobs:
           - arch: aarch64
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -58,7 +58,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -68,7 +68,8 @@ jobs:
       - name: Smoke test
         run: |
           cargo build --release -p mcc
-          MCC_CONFIG=/dev/null timeout 20 target/release/mcc check > check.json || true
+          # `mcc check` exits by itself after one collection round (~8 s).
+          MCC_CONFIG=/dev/null target/release/mcc check > check.json
           python3 -c 'import json; s=json.load(open("check.json")); assert s["platform"]["mode"]=="macos"; assert s["memory"]["host"]["total"]; print("ok", s["storage"]["system_volume_name"])'
       - name: Build universal binary
         run: |
@@ -90,7 +91,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
@@ -98,7 +99,7 @@ jobs:
       - name: Smoke test
         run: |
           cargo build --release -p mcc -p mcc-desk
-          MCC_CONFIG=NUL timeout 20 target/release/mcc.exe check > check.json || true
+          MCC_CONFIG=NUL target/release/mcc.exe check > check.json
           python -c 'import json; s=json.load(open("check.json")); assert s["platform"]["mode"]=="windows"; assert s["memory"]["host"]["total"]; print("ok", s["storage"]["system_volume_name"])'
       - name: Package
         run: scripts/ci/package.sh windows-x86_64 target/release/mcc.exe target/release/mcc-desk.exe
@@ -116,7 +117,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
