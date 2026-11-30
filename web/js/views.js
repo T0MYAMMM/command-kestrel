@@ -4,9 +4,9 @@
 // Layout rules (DESIGN.md): one focal point per tab, a figure appears once per
 // screen, card titles are the links, tables always sit in a horizontal scroller.
 
-import { app, api, feat, go, graceSeconds, hostName, moduleTab, platform, review, startJob, undoRun, unixScanLabel } from "./app.js";
+import { app, api, feat, fixCounts, go, graceSeconds, hostName, moduleTab, platform, review, startJob, undoRun, unixScanLabel } from "./app.js";
 import { bindTips, columns, gauge, lineChart, segbar, sparkline, SERIES } from "./charts.js";
-import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, GIB, hhmm, inFuture, na, num, pct, prose, src } from "./fmt.js";
+import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, foldNotices, GIB, hhmm, inFuture, na, num, pct, prose, src } from "./fmt.js";
 import { calloutText, renderHero } from "./hero.js";
 import { levelClass, levelLabel, locale, riskClass, riskLabel, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
@@ -18,7 +18,7 @@ let procOpts = { distro: null, q: "", sort: "cpu", dir: -1, group: false, flagge
 
 // ---------- helpers ----------
 // Attributes that identify a control across re-renders (to keep keyboard focus).
-const FOCUS_KEYS = ["id", "data-review", "data-job", "data-undo", "data-sort", "data-lf", "data-lr", "data-page", "data-group", "data-distro", "data-flagged", "data-key", "data-ev", "href"];
+const FOCUS_KEYS = ["id", "data-review", "data-job", "data-undo", "data-sort", "data-lf", "data-lr", "data-page", "data-group", "data-distro", "data-flagged", "data-key", "data-ev", "data-cmd", "href"];
 
 function setHTML(el, html) {
   if (!el || el._html === html) return false;
@@ -52,10 +52,15 @@ function fitHeight(el, min = 420) {
   const footer = document.querySelector(".footer");
   const below = (card ? card.getBoundingClientRect().bottom - r.bottom : 0)
     + (footer ? footer.offsetHeight + px(footer, "marginTop") : 0) + px(appEl, "paddingBottom") + px(appEl, "marginBottom");
-  const h = Math.max(min, Math.floor(window.innerHeight - top - below));
+  let h = Math.max(min, Math.floor(window.innerHeight - top - below));
+  // Fewer rows than the room (a new install's Log): the box ends with its rows.
+  const content = el.firstElementChild?.offsetHeight || 0;
+  const short = content > 0 && content < h;
+  if (short) h = content + 2;
   if (el._fitH !== h) {
     el._fitH = h;
     el.style.height = `${h}px`;
+    el.style.minHeight = short ? "0" : "";
   }
 }
 
@@ -144,6 +149,8 @@ async function loadHistory(keys, range = app.range, points = 200) {
 }
 
 const rangeLabel = () => t(`range.${app.range}`);
+/** Length of each chart time range (ms). */
+const RANGE_MS = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3, "90d": 90 * 86400e3 };
 /** Shades for stacked bars, darkest first; the free remainder is --s4. */
 const SHADES = ["var(--s1)", "#4d5348", "var(--s2)", "#727c6b", "var(--s3)", "#a3ab9c", "#bcc3b5", "#d3d8cd", "#eceee8"];
 /** Worst live alert among ids (exact or prefix), or undefined. */
@@ -245,7 +252,9 @@ function histChart(el, keys, series, opts) {
   }
   return loadHistory(keys).then((data) => {
     const ser = series.map((x, i) => ({ name: x.name, color: x.color || SERIES[i], points: (data[x.key] || []).map((p) => [p[0], x.map ? x.map(p[1]) : p[1]]) }));
-    lineChart(el, ser, opts);
+    // The x axis is the selected range, ending now.
+    const now = Date.now();
+    lineChart(el, ser, { ...opts, span: RANGE_MS[app.range] ? [now - RANGE_MS[app.range], now] : undefined });
   });
 }
 
@@ -279,6 +288,8 @@ function command(s, root) {
 }
 
 const HEALTH_KEYS = ["storage", "memory", "battery"];
+/** Small healthy mark in front of a quiet line. */
+const statusIconInline = () => `<span class="ic-inline healthy" aria-hidden="true">${icon.healthy}</span>`;
 
 function healthBars(s) {
   const noBat = s.battery?.data?.present === false;
@@ -314,7 +325,8 @@ function ccBrief(s, el) {
     <h3 class="sub-head"><span>${esc(t("cc.attention"))}${s.alerts.length ? ` <span class="muted small" style="font-weight:400">(${s.alerts.length})</span>` : ""}</span>${s.alerts.length ? `<a href="#/actions">${esc(t("tab.actions"))}</a>` : ""}</h3>
     ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${prose(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span data-label="${esc(a.title)}" ${src(a.source, s.now)}>${prose(a.detail)}</span></span></a></li>`).join("")}</ul>
       ${more > 0 ? `<p class="small" style="margin:8px 0 0"><a href="#/log">${esc(t("common.more", { n: more }))}</a></p>` : ""}`
-      : `<div class="attn healthy"><span class="ic" aria-hidden="true">${icon.healthy}</span><span class="txt"><b>${esc(t("cc.allClear"))}</b>${esc(t("cc.allClearSub"))}</span></div>`}
+      // The briefing already says "Nothing needs action today": one quiet line, not a second box.
+      : `<p class="small muted attn-none">${statusIconInline()}${esc(t("cc.allClearSub"))}</p>`}
     <div class="brief-meta">${esc(t("cc.briefMeta", { time: b.time, n: b.signals }))}</div>`);
 }
 
@@ -341,12 +353,59 @@ function healthNatural(el) {
 function balanceHero() {
   const hero = $("#cc-hero .hero");
   if (!hero) return;
-  if (window.innerWidth <= 1240) return hero.classList.remove("health-left");
+  const w = window.innerWidth;
+  const set = (mode) => { hero.classList.toggle("health-left", mode === "left"); hero.classList.toggle("health-wide", mode === "wide"); };
+  if (w <= 980) return set("");
   const gap = parseFloat(getComputedStyle(hero).rowGap) || 16;
-  const left = $("#cc-brief").offsetHeight, right = $("#cc-gauge").offsetHeight, health = healthNatural($("#cc-health"));
-  const underGauge = Math.abs(left - (right + gap + health));
-  const underBrief = Math.abs(left + gap + health - right);
-  hero.classList.toggle("health-left", underBrief < underGauge);
+  const L = briefNatural($("#cc-brief")), Hh = healthNatural($("#cc-health")), G = gaugeNatural();
+  // The drawing stretches to any height, so only the side columns can show blank.
+  if (w <= 1240) {
+    // Two columns: briefing | drawing over health | gauge, or health under the
+    // briefing with the gauge on a full row below.
+    const S = 360 + ($("#cc-legend").offsetHeight || 0);
+    const split = Math.max(0, S - L) + Math.abs(Hh - G);
+    const under = Math.max(0, S - (L + gap + Hh));
+    return set(under <= split ? "left" : "");
+  }
+  // Three columns. Health under the gauge, under the briefing, or as a wide row
+  // under the briefing and the drawing (bars side by side, gauge spanning).
+  const S = 430, Sw = 260, Hw = healthWide($("#cc-health"));
+  const opt = (left, right, mid) => { const H = Math.max(left, right, mid); return (H - left) + (H - right); };
+  const blank = {
+    "": opt(L, G + gap + Hh, S),
+    left: opt(L + gap + Hh, G, S),
+    wide: (() => { const H = Math.max(Math.max(L, Sw) + gap + Hw, G); return (H - G) + (H - gap - Hw - L); })(),
+  };
+  set(Object.entries(blank).sort((a, b) => a[1] - b[1])[0][0]);
+}
+
+/** Height of the briefing's own content (it may be stretched to fill its row). */
+function briefNatural(el) {
+  const cs = getComputedStyle(el);
+  const kids = [...el.children].filter((k) => k.offsetHeight);
+  // The "Made by fixed rules" line may be pushed down (margin-top: auto); count its normal 12 px.
+  const margins = kids.reduce((a, k) => a + (k.classList.contains("brief-meta") ? 12 : (parseFloat(getComputedStyle(k).marginTop) || 0)) + (parseFloat(getComputedStyle(k).marginBottom) || 0), 0);
+  return kids.reduce((a, k) => a + k.offsetHeight, 0) + margins + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2;
+}
+
+/** Height of the health panel with its bars side by side (the wide row). */
+function healthWide(el) {
+  const title = el.querySelector(".brief-title");
+  const bars = [...el.querySelectorAll(".hbar")];
+  const cs = getComputedStyle(el);
+  const tallest = Math.max(0, ...bars.map((b) => b.offsetHeight + (parseFloat(getComputedStyle(b).marginTop) || 0) + (parseFloat(getComputedStyle(b).marginBottom) || 0)));
+  return (title?.offsetHeight || 0) + 2 + tallest + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2;
+}
+
+/** Height of the gauge panel's own content (it may be stretched to fill its cell). */
+function gaugeNatural() {
+  const el = $("#cc-gauge");
+  const head = el.querySelector(".card-head"), body = el.querySelector(".gauge-body");
+  if (!head || !body) return el.offsetHeight;
+  const cs = getComputedStyle(el);
+  const kids = [...body.children].reduce((a, k) => a + k.offsetHeight, 0);
+  const inner = getComputedStyle(body).display === "grid" ? Math.max(...[...body.children].map((k) => k.offsetHeight)) : kids + 10;
+  return head.offsetHeight + (parseFloat(getComputedStyle(head).marginBottom) || 0) + inner + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2;
 }
 
 function heroConsumers(s) {
@@ -391,17 +450,18 @@ function memSegments(s) {
       { label: `${t("mem.seg.available")}: ${bytes(w.available)}`, value: w.available || 0, color: "var(--s4)", name: t("mem.seg.available"), source: w.source },
     ];
   }
+  // Without WSL: in use (total − available) and free (available). The file
+  // cache is part of free (the system drops it when apps need RAM), so it is
+  // said under "free", never drawn as used.
   const cache = Math.min(w.cached || 0, w.available || 0);
-  const free = Math.max(0, (w.available || 0) - cache);
   return [
     { label: `${t("mem.seg.inUse")}: ${bytes(w.in_use)}`, value: w.in_use || 0, color: "var(--s1)", name: t("mem.seg.inUse"), source: w.source },
-    { label: `${t("mem.seg.cache")}: ${bytes(cache)}`, value: cache, color: "var(--s3)", name: t("mem.seg.cache"), source: w.source },
-    { label: `${t("mem.seg.unusedRam")}: ${bytes(free)}`, value: free, color: "var(--s4)", name: t("mem.seg.unusedRam"), source: w.source },
+    { label: `${t("mem.seg.available")}: ${bytes(w.available)}`, value: w.available || 0, color: "var(--s4)", name: t("mem.seg.available"), source: w.source, cache },
   ];
 }
 
 /** Segments drawn on the gauge: everything except the "available"/"free" remainder. */
-const gaugeSegs = (s) => memSegments(s).slice(0, feat("vmmem", s) ? 3 : 2);
+const gaugeSegs = (s) => memSegments(s).slice(0, feat("vmmem", s) ? 3 : 1);
 
 function ccGauge(s, el) {
   const m = s.memory;
@@ -411,6 +471,11 @@ function ccGauge(s, el) {
   const [n, u] = bytesParts(w.in_use, "GiB");
   // The legend matches the gauge segments; "free" is said once, in the caption.
   const stats = gaugeSegs(s).map((g) => [`${swatch(g.color)}${esc(g.name)}`, bytes(g.value), g.source, g.name]);
+  // Without WSL the cache is the part of "free" the system can drop: listed with the free swatch.
+  const freeSeg = memSegments(s).find((g) => g.cache);
+  if (!vm && freeSeg) stats.push([`${swatch("var(--s4)")}${esc(t("mem.seg.cacheOfFree"))}`, bytes(freeSeg.cache), w.source, t("mem.seg.cacheOfFree")]);
+  // Swap is memory too: shown when the machine has it (not drawn on the gauge, which is RAM).
+  if (!vm && w.swap_total) stats.push([esc(t("mem.swapUsed")), `${bytes(w.swap_used || 0)} <small class="muted">${esc(t("common.of", { total: bytes(w.swap_total) }))}</small>`, w.source, t("mem.swapUsed")]);
   const free = t("mem.freeOf", { free: bytes(w.available), total: bytes(w.total), pct: pct((w.available / w.total) * 100, 0) });
   // Gauge, its 0 / total scale and the caption form one block, so they stay
   // together at every width; the legend sits beside it (or under it).
@@ -430,7 +495,9 @@ function ccGauge(s, el) {
 
 /** The plan's own warning (why the risk is high), shown on the card itself. */
 const warnLine = (r) => (r.warning ? `<div class="small plan-warn">${icon.critical}<span>${prose(r.warning)}</span></div>` : "");
-const planIcon = (r) => (r.id.startsWith("compact") ? icon.disk : r.id.startsWith("wslconfig") ? icon.chip : r.id.startsWith("docker") ? icon.docker : icon.doc);
+/** One icon per kind of fix, so rows can be told apart at a glance. */
+const PLAN_ICONS = [["compact-vhdx:docker", "docker"], ["compact", "disk"], ["sparse", "shrink"], ["wslconfig", "chip"], ["docker", "docker"], ["hiberfil", "moon"], ["pagefile", "layers"], ["cache-clean", "box"], ["delete-stale-swap", "trash"], ["cleaner", "trash"]];
+const planIcon = (r) => icon[PLAN_ICONS.find(([p]) => r.id.startsWith(p))?.[1]] || icon.doc;
 
 /**
  * One suggested fix, the same everywhere (Command center, Suggested fixes, Memory):
@@ -473,15 +540,20 @@ function ccApprovals(s, el) {
   const top = sized.length ? sized.reduce((a, b) => (b.est_bytes > a.est_bytes ? b : a)) : avail[0];
   const rest = avail.filter((r) => r !== top);
   const name = sysName(s);
-  const held = recs.length - avail.length;
-  const sub = s.reclaim_estimate && diskPlans(s).length
-    ? t("ap.subFree", { ready: avail.length, v: bytes(s.reclaim_estimate), name })
-    : held ? t("ap.sub", { ready: avail.length, held }) : t("ap.subReady", { ready: avail.length });
+  // One count from the daemon (tab badge, this line and the "N more" link agree).
+  const k = fixCounts(s);
+  const parts = [t("ap.ready", { n: k.ready })];
+  if (k.manual) parts.push(t("ap.byHand", { n: k.manual }));
+  if (k.held) parts.push(t("ap.held", { n: k.held }));
+  if (s.reclaim_estimate && diskPlans(s).length) parts.push(t("ap.toFree", { v: bytes(s.reclaim_estimate), name }));
+  const sub = k.total || k.held ? parts.join(" · ") : t("ap.none");
+  const shown = top ? 1 + Math.min(rest.length, SHOWN_FIXES) : 0;
+  const more = k.total - shown;
   setHTML(el, `
     <div class="card-head">${titleLink("actions", t("ap.title"))}${infoBtn(t("kpi.reclaimSrc"))}<span class="spacer"></span><span class="card-sub" ${s.reclaim_estimate ? src(t("kpi.reclaimSrc"), s.storage.ts) : ""}>${esc(sub)}</span></div>
     ${top ? `<div class="fix-list">${fixRow(s, top, { top: true, primary: true, summary: true, biggest: !!top.est_bytes && sized.length > 1 })}${rest.slice(0, SHOWN_FIXES).map((r) => fixRow(s, r)).join("")}</div>`
       : stateBox(icon.healthy, t("ac.noneAvail"), "")}
-    ${rest.length > SHOWN_FIXES ? `<p class="small" style="margin:10px 0 0"><a href="#/actions">${esc(t("ap.more", { n: rest.length - SHOWN_FIXES }))}</a></p>` : ""}
+    ${more > 0 ? `<p class="small" style="margin:10px 0 0"><a href="#/actions">${esc(t("ap.more", { n: more }))}</a></p>` : ""}
     <p class="foot-note">${icon.shield}<span>${esc(t("ap.footer", { n: graceSeconds(s) }))}</span></p>`);
 }
 
@@ -530,7 +602,9 @@ function placeActivity() {
   const rowH = act.querySelector("tbody tr")?.offsetHeight || 48;
   const head = 100;
   const fit = Math.floor((free - head) / rowH);
-  if (twoCols && fit >= 3) {
+  // Fewer events than three still go under the fixes when they all fit there.
+  const have = Math.max(1, foldNotices(activityRows(app.state || { events: [] })).length);
+  if (twoCols && fit >= Math.min(3, have)) {
     if (act.parentElement !== left) { act.classList.remove("section-gap"); left.appendChild(act); }
     return Math.min(8, fit);
   }
@@ -538,12 +612,18 @@ function placeActivity() {
   return 8;
 }
 
+/** System rows (Kestrel started, …) are plain facts: neutral, never the teal "finding" colour. */
+const eventLevel = (e) => (e.kind === "system" && levelClass(e.level) === "info" ? "neutral" : e.level);
+
+/** Recent activity: alerts, fixes and scans; system rows and "Resolved" rows stay in the Log. */
+const activityRows = (s) => s.activity ?? s.events.filter((e) => e.kind !== "system" && !(e.kind === "alert" && levelClass(e.level) === "healthy"));
+
 function ccActivity(s, el, rows = 8) {
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
     <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
-    ${s.events.slice(0, rows).map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
-      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${prose(e.detail || "")}</div></td><td class="s-val">${pill(e.level)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
+    ${foldNotices(activityRows(s)).slice(0, rows).map(({ e, n, first }) => `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : ""}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}"${e.key === "job.failed" ? " data-raw" : ""}>${prose(e.detail || "")}</div></td><td class="s-val">${pill(eventLevel(e))}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
     </tbody></table></div>`);
 }
 
@@ -638,7 +718,8 @@ function storage(s, root) {
   if (show($("#st-distros"), feat("wsl", s))) {
     const state = (d) => (d.state === "Running" ? t("st.running") : d.state === "Stopped" ? t("st.stopped") : d.state);
     const used = (d) => (d.used_bytes != null ? bytes(d.used_bytes)
-      : d.state === "Stopped" && d.name !== "docker-desktop" ? `<span class="na" title="${esc(d.used_reason || "")}">${esc(t("st.startToMeasure"))}</span>`
+      // Every stopped distro says the same thing (its real data is read from inside it).
+      : d.state === "Stopped" ? `<span class="na">${esc(t(d.name === "docker-desktop" ? "st.startDocker" : "st.startToMeasure"))}</span>`
       : `<span class="na" title="${esc(d.used_reason || "")}">${esc(na())}</span>`);
     const sparse = (v) => (v === true ? pill("healthy", t("st.on")) : v === false ? `<span class="muted small">${esc(t("st.off"))}</span>` : naCell());
     // The disk file's path is technical: it sits in the name's tooltip, not in the row.
@@ -720,6 +801,10 @@ function storage(s, root) {
   // folder scans
   const scanBtn = (job, label) => `<button class="btn sm" type="button" data-job="${job}" data-label="${esc(label)}" ${s.jobs.includes(job) ? "disabled" : ""}>${icon.scan} ${esc(t(s.jobs.includes(job) ? "common.scanning" : "common.scan"))}</button>`;
   const lastScan = (m) => (m?.ts ? t("common.lastScan", { ago: ago(m.ts) }) : t("common.notScanned"));
+  // The disk moved a lot since the scan (the daemon compares the scanned
+  // volume's figure then and now): say so above the old numbers.
+  const staleLine = (m, what) => (m?.drift_bytes != null
+    ? `<div class="state scan-stale" style="margin-bottom:12px">${icon.clock}<div>${esc(t(m.drift_bytes > 0 ? "st.scanStaleUp" : "st.scanStaleDown", { what, v: bytes(Math.abs(m.drift_bytes)) }))}</div></div>` : "");
   const hasWin = show($("#st-win"), feat("scan_windows", s));
   const hasUnix = show($("#st-unix"), feat("scan_unix", s));
   show($("#st-scans"), hasWin || hasUnix);
@@ -741,9 +826,9 @@ function storage(s, root) {
     setHTML($("#st-win"), `
       <div class="card-head head-btn"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
         ${scanBtn("scan_windows", t("job.scanWin"))}</div>
-      ${cats.length ? `${segbar(cats.map((x, i) => ({ value: x.bytes, color: SHADES[i % SHADES.length], label: `${label(x)}: ${bytes(x.bytes)}` })), { height: 14 })}
+      ${cats.length ? `${staleLine(sw, t("st.staleFree", { name }))}${segbar(cats.map((x, i) => ({ value: x.bytes, color: SHADES[i % SHADES.length], label: `${label(x)}: ${bytes(x.bytes)}` })), { height: 14 })}
         <div class="bar-list" style="margin-top:12px">${cats.map((x) => `<div class="row"><span class="lab" title="${esc(label(x))}">${esc(label(x))}</span><span class="val">${bytes(x.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(x.bytes / catTotal) * 100}%"></div></div></div>`).join("")}</div>
-        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.topFolders"))}</span><span class="muted small" style="font-weight:400">${esc(t("st.scanStats", { files: num(sw.data.files, 0), secs: num(sw.data.duration_ms / 1000, 0), denied: num(sw.data.denied_dirs, 0) }))}</span></h4>
+        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.topFolders"))}</span><span class="muted small" style="font-weight:400">${esc([t("st.scanFiles", { n: num(sw.data.files, 0) }), t("st.scanSecs", { n: num(sw.data.duration_ms / 1000, 0) }), t("st.scanDenied", { n: num(sw.data.denied_dirs, 0) })].join(" · "))}</span></h4>
         <div class="table-wrap grow-scroll"><table class="t" data-raw><tbody>${folderTree(sw.data.top_folders).map((f) => {
           const short = f.lvl ? f.path.slice(f.path.lastIndexOf("\\") + 1) : f.path;
           return `<tr><td class="mono ellipsis grow" title="${esc(f.path)}" style="padding-left:${8 + f.lvl * 16}px">${f.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(short)}</td><td class="num">${bytes(f.bytes)}</td></tr>`;
@@ -775,10 +860,12 @@ function storage(s, root) {
     setHTML($("#st-unix"), `
       <div class="card-head head-btn"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl))}</span>
         ${scanBtn("scan_unix", t("job.scanUnix", { what: label }))}</div>
-      ${d ? `<div class="st-split"><div>
+      ${d ? `${staleLine(sl, cur ? t("st.staleReal", { distro: cur.name }) : t("st.staleFree", { name }))}<div class="st-split"><div>
         <div class="stat-grid even" style="--cols:${evenCols(2 + (d.well_known || []).filter((wk) => wk.bytes >= MIB1).length - (d.node_modules?.dirs ? 0 : 1), $("#st-unix").classList.contains("wide") ? { clientWidth: $("#st-unix").clientWidth / 2 } : $("#st-unix"))}">
           <div class="stat"><div class="k">${esc(t(feat("guest", s) ? "st.wholeLinux" : "st.wholeDisk", { path: d.root || "/" }))}</div><div class="v">${bytes(d.total_bytes)}</div>
-            ${dfUsed != null ? `<div class="s">${esc(t("st.dfSays", { v: bytes(dfUsed) }))}</div>` : ""}</div>
+            ${dfUsed != null ? `<div class="s">${esc(dfUsed - d.total_bytes > GIB
+              ? t("st.dfGap", { v: bytes(dfUsed), gap: bytes(dfUsed - d.total_bytes), n: num(d.denied_dirs || 0, 0) })
+              : t("st.dfSame", { v: bytes(dfUsed) }))}</div>` : ""}</div>
           ${d.node_modules?.dirs ? `<div class="stat"><div class="k">${esc(t("st.nodeModules", { n: num(d.node_modules.dirs, 0) }))}</div><div class="v">${bytes(d.node_modules.bytes)}</div><div class="s">${esc(t("st.nodeModulesHint"))}</div></div>` : ""}
           ${(d.well_known || []).filter((wk) => wk.bytes >= MIB1).map((wk) => `<div class="stat"><div class="k mono">${esc(wk.path)}</div><div class="v">${bytes(wk.bytes)}</div></div>`).join("")}
         </div>
@@ -872,7 +959,7 @@ function memory(s, root) {
     <div class="card-head"><h2 class="card-title">${esc(t("mv.who"))}</h2><span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip", { host }))}</div>
     <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}<div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${bytesParts(w.in_use, "GiB")[0]}</div><div class="unit">${esc(t("mem.usedOf", { unit: "GiB", total: bytes(w.total) }))}</div></div></div>
     <div style="margin-top:14px">${segbar(segs, { height: 12 })}</div>
-    <div class="legend">${segs.map((x) => `<span>${swatch(x.color)}${esc(x.name)} <b>${bytes(x.value)}</b></span>`).join("")}</div>
+    <div class="legend">${segs.map((x) => `<span>${swatch(x.color)}${esc(x.name)} <b>${bytes(x.value)}</b>${x.cache ? ` <span class="muted">${esc(t("mem.inclCache", { v: bytes(x.cache) }))}</span>` : ""}</span>`).join("")}</div>
     ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${t("mv.vmExplain", { src1: src(m.vmmem?.source, m.ts), claimed: esc(bytes(m.derived.vm_claimed)), src2: src(m.wsl?.source, m.ts), real: esc(bytes(m.derived.wsl_real_used)), held: esc(bytes(m.derived.vm_cache_held)) })}</div></div>` : ""}`);
 
   const mh = $("#mem-hist");
@@ -902,7 +989,7 @@ function memory(s, root) {
     stat(t("mv.total"), bytes(w.total), ws("GlobalMemoryStatusEx.ullTotalPhys"), m.ts), stat(t("mv.inUse"), bytes(w.in_use), w.source, m.ts),
     stat(t("mv.available"), bytes(w.available), ws("ullAvailPhys"), m.ts),
     feat("commit", s) ? stat(t("mv.commit"), of(w.commit_used, w.commit_limit), "ullTotalPageFile − ullAvailPageFile (commit)", m.ts, t("mv.commitSub")) : "",
-    w.cached != null ? stat(t("mv.cached"), bytes(w.cached), ws("GetPerformanceInfo.SystemCache"), m.ts) : "",
+    w.cached != null ? stat(t(win ? "mv.cached" : "mem.seg.cacheOfFree"), bytes(w.cached), ws("GetPerformanceInfo.SystemCache"), m.ts) : "",
     w.compressed != null ? stat(t("mv.compressed"), bytes(w.compressed), ws("Memory Compression working set"), m.ts) : "",
     feat("pagefile", s) ? stat(t("mv.pagefile"), of(w.pagefile_used, w.pagefile_bytes), "PDH \\Paging File(_Total)\\% Usage × pagefile.sys", m.ts) : "",
     w.swap_total != null ? stat(t("mv.swap"), of(w.swap_used, w.swap_total), w.source, m.ts) : "",
@@ -959,7 +1046,10 @@ function memory(s, root) {
   $("#mem-cfg").parentElement.hidden = pairCpu;
   $("#mem-win").style.gridColumn = guest || pairCpu ? "" : "1 / -1";
 
-  const cpu = s.cpu;
+  // A round without CPU numbers (helper restarting) keeps the last good reading
+  // instead of drawing an empty card; before the first one the card says it waits.
+  if (s.cpu?.cores?.length) lastCpu = s.cpu;
+  const cpu = s.cpu?.cores?.length ? s.cpu : lastCpu || s.cpu || {};
   const cores = cpu.cores || [];
   const cpuStats = [
     stat(t("mv.hostTotal", { host }), pct(cpu.host_total), cpu.source, cpu.ts, win ? t("mv.hostTotalSub") : ""),
@@ -967,7 +1057,9 @@ function memory(s, root) {
     feat("guest", s) ? stat(t("mv.insideVm"), pct(cpu.linux_inside), "/proc/stat", cpu.ts) : "",
   ].filter(Boolean);
   const temps = cpu.temps || [];
-  setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mv.logical", { n: cores.length }))}</span></div>
+  if (!cores.length) {
+    setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3></div>${stateBox(icon.clock, t("common.waiting", { what: t("mv.cpuWhat") }), t("common.waitingSub"))}`);
+  } else setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mv.logical", { n: cores.length }))}</span></div>
     <div class="cpu-split"><div class="stat-col">${cpuStats.join("")}</div><div class="fill-col">
     <h4 class="sub-head"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}${cores.some((v) => v > 90) ? ` · <span class="core-key">${swatch("var(--warn)")}${esc(t("mv.coreHot"))}</span>` : ""}</span></h4>
     <div class="chart-box" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}" style="display:flex;gap:4px;align-items:flex-end;justify-content:space-between;flex:1 1 auto;min-height:110px;border-bottom:1px solid var(--line)">${cores.map((v, i) => `<div data-tip="CPU ${i}: ${pct(v)}" style="flex:1;max-width:56px;height:${Math.max(2, Math.min(100, v))}%;background:${v > 90 ? "var(--warn)" : "var(--s1)"};border-radius:4px 4px 0 0"></div>`).join("")}</div></div></div>
@@ -982,22 +1074,32 @@ function memory(s, root) {
 
   const g = s.host_procs?.groups || {};
   // Internal process names read as what they are; the real name stays in the tooltip.
-  const appName = (r) => (/^vmmem/i.test(r.name) ? `<span data-label="${esc(t("mv.vmName"))}" ${src(r.name, s.host_procs?.ts)}>${esc(t("mv.vmName"))}</span>` : esc(r.name));
+  // ".exe" is dropped in any case ("ONENOTE.EXE" reads like "chrome"), also from older helpers.
+  const appName = (r) => (/^vmmem/i.test(r.name) ? `<span data-label="${esc(t("mv.vmName"))}" ${src(r.name, s.host_procs?.ts)}>${esc(t("mv.vmName"))}</span>` : esc(String(r.name).replace(/\.exe$/i, "")));
   const count = (n) => (n === 1 ? t("mv.procs1") : t("mv.procsN", { n: num(n, 0) }));
   // App (process count under it) | the one value the table is sorted by.
+  // `other` is the remainder row: [label, value html] (the difference to the total).
   const tbl = (rows, val, head, other) => `<div class="table-wrap"><table class="t stackable" data-raw><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(head)}</th></tr></thead><tbody>
     ${(rows || []).slice(0, 10).map((r) => `<tr><td class="s-main"><div>${appName(r)}</div><div class="muted small">${esc(count(r.count))}</div></td><td class="num s-val">${val(r)}</td></tr>`).join("")}
-    ${other != null ? `<tr><td class="muted s-main">${esc(t("mv.otherProcs"))}</td><td class="num muted s-val">${other}</td></tr>` : ""}</tbody></table></div>`;
+    ${other ? `<tr><td class="muted s-main">${esc(other[0])}</td><td class="num muted s-val">${other[1]}</td></tr>` : ""}</tbody></table></div>`;
   // The totals include everything else (other processes, the system, boost scaling).
   const memRows = (g.by_memory || []).slice(0, 10);
   const cpuRows = (g.by_cpu || []).slice(0, 10);
   const restCpu = cpu.host_total != null ? cpu.host_total - cpuRows.reduce((a, r) => a + (r.cpu || 0), 0) : null;
   const restMem = w.in_use != null ? w.in_use - memRows.reduce((a, r) => a + (r.private_ws || 0), 0) : null;
   setHTML($("#mem-procs"), `<div class="card-head">${titleLink("processes", t("mv.topProcs", { host }))}<span class="spacer"></span><span class="card-sub">${esc(t("mv.procsGrouped", { n: s.host_procs?.count ?? na() }))}</span></div>
-    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(memRows, (r) => bytes(r.private_ws), t(win ? "mv.col.mem" : "mv.col.memRss"), restMem != null && restMem > 0 ? bytes(restMem) : null)}</div>
-      <div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(cpuRows, (r) => pct(r.cpu), t("mv.col.cpu"), restCpu != null && restCpu >= 0.5 ? pct(restCpu) : null)}</div></div>`);
+    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(memRows, (r) => bytes(r.private_ws), t(win ? "mv.col.mem" : "mv.col.memRss"), restMem != null && restMem > 0
+      ? [t("mv.otherMem", { host }), `<span data-label="${esc(t("mv.otherMem", { host }))}" data-note="${esc(t("mv.otherMemNote", { host, total: bytes(w.in_use) }))}" ${src(t("mv.otherSrc"), m.ts)}>${bytes(restMem)}</span>`] : null)}</div>
+      <div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(cpuRows, (r) => pct(r.cpu), t("mv.col.cpu"), restCpu != null && restCpu >= 0.5
+      ? [t("mv.otherCpu", { host }), `<span data-label="${esc(t("mv.otherCpu", { host }))}" data-note="${esc(t(win ? "mv.otherCpuNoteWin" : "mv.otherCpuNote", { host, total: pct(cpu.host_total) }))}" ${src(t("mv.otherSrc"), cpu.ts)}>${pct(restCpu)}</span>`] : null)}</div></div>`);
   bindGo(root);
 }
+
+/** Processes whose full command is open (by PID). */
+const openCmds = new Set();
+
+/** Last CPU reading with per-core numbers (kept across a round that has none). */
+let lastCpu = null;
 
 // ---------- processes ----------
 async function loadProcesses() {
@@ -1023,6 +1125,9 @@ function processes(s, root) {
     root._bound = true;
     root.addEventListener("input", (e) => { if (e.target.id === "pr-q") { procOpts.q = e.target.value; drawTable(app.state); } });
     root.addEventListener("click", (e) => {
+      // A command opens to its full text (a title never opens on touch).
+      const cmd = e.target.closest("[data-cmd]");
+      if (cmd) { const k = cmd.dataset.cmd; openCmds.has(k) ? openCmds.delete(k) : openCmds.add(k); drawTable(app.state); $(`[data-cmd="${k}"]`, root)?.focus(); return; }
       const th = e.target.closest("[data-sort]");
       if (th) { const k = th.dataset.sort; procOpts.dir = procOpts.sort === k ? -procOpts.dir : -1; procOpts.sort = k; drawTable(app.state); $(`[data-sort="${k}"]`, root)?.focus(); }
       const b = e.target.closest("[data-distro]");
@@ -1089,11 +1194,13 @@ function drawTable(s) {
   const cpuMax = Math.max(100, ...shown.flatMap((r) => r.spark_cpu || [0]));
   const rssMax = Math.max(1, ...shown.flatMap((r) => r.spark_rss || [0]));
   // Name, CPU and memory first, so they stay on screen on a phone.
-  setHTML(el, `<table class="t"><thead><tr>${th("name", t("pr.col.name"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th>${th("pid", t("pr.col.pid"), 1)}${th("user", t("pr.col.user"))}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cmd"))}</th>${flagsTh}</tr></thead><tbody>
+  // The command takes whatever width is left (td.grow) and is cut with an ellipsis,
+  // so the table never gets wider than its card; long headers wrap.
+  setHTML(el, `<table class="t wrap-head"><thead><tr>${th("name", t("pr.col.name"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th>${th("pid", t("pr.col.pid"), 1)}${th("user", t("pr.col.user")).replace('<th class="sortable ', '<th class="c-user sortable ')}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cmd"))}</th>${flagsTh}</tr></thead><tbody>
     ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td title="${esc(r.name)}"><b>${esc(r.name)}</b>${r.state === "Z" ? " " + pill("watch", t("flag.zombie")) : ""}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${num(r.mem_pct, 1)}</td>
-      <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax }) : ""}</td>
-      <td class="num mono">${r.pid}</td><td>${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
-      <td class="mono ellipsis" title="${esc(r.cmd)}" style="max-width:min(320px,50vw)">${esc(r.cmd)}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => pill("watch", flagLabel(f))).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
+      <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax, w: 56 }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax, w: 56 }) : ""}</td>
+      <td class="num mono">${r.pid}</td><td class="c-user">${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
+      <td class="mono grow">${r.cmd ? `<button type="button" class="cell-btn ${openCmds.has(String(r.pid)) ? "open" : "ellipsis"}" data-cmd="${r.pid}" aria-expanded="${openCmds.has(String(r.pid))}" title="${esc(openCmds.has(String(r.pid)) ? "" : r.cmd)}">${esc(r.cmd)}</button>` : ""}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => pill("watch", flagLabel(f))).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
 }
 
 function flagLabel(f) {
@@ -1160,8 +1267,11 @@ function battery(s, root) {
     const cTitle = t("bt.chargeTitle", { range: rangeLabel() });
     $("#bt-line-title").textContent = hTitle;
     $("#bt-line2-title").textContent = cTitle;
-    histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: 140, fmt: (v) => pct(v), kind: "pct", label: hTitle, emptyText: t("chart.collectingBattery") });
-    histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: 140, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle, emptyText: t("chart.collectingBattery") });
+    // Beside the battery card the two charts share its height (R1): 100 to 140 px each.
+    const side = window.innerWidth > 980 && getComputedStyle($("#bt-main").parentElement).gridTemplateColumns.split(" ").length > 1;
+    const btH = side ? Math.max(100, Math.min(140, Math.floor((naturalHeight($("#bt-main")) - 150) / 2))) : 140;
+    histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: btH, fmt: (v) => pct(v), kind: "pct", label: hTitle, emptyText: t("chart.collectingBattery") });
+    histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: btH, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle, emptyText: t("chart.collectingBattery") });
   }
   const dh = s.disk_health;
   const disks = dh?.data?.disks || [];
@@ -1194,9 +1304,13 @@ function battery(s, root) {
       <div class="stat"><div class="k">${esc(t("hw.cpuHost", { host: hostName(s) }))}</div><div class="v">${pct(cpu.host_total)}</div></div>
       ${feat("vmmem", s) ? `<div class="stat"><div class="k">${esc(t("hw.wslShare"))}</div><div class="v">${pct(cpu.wsl_share)}</div></div>` : ""}
     </div>
-    <h4 class="chart-title" style="margin-top:14px">${esc(tempTitle)}</h4>
-    <div class="chart-box" data-hist id="temp-line"></div>`);
-  histChart($("#temp-line"), "cpu.temp", [{ key: "cpu.temp", name: t("hw.cpuTempSeries") }], { height: 130, fmt: (v) => `${num(v, 0)} °C`, kind: "temp", label: tempTitle });
+    <div id="temp-hist"${temps.length ? "" : " hidden"}><h4 class="chart-title" style="margin-top:14px">${esc(tempTitle)}</h4>
+    <div class="chart-box" data-hist id="temp-line"></div></div>`);
+  const drawTemp = () => histChart($("#temp-line"), "cpu.temp", [{ key: "cpu.temp", name: t("hw.cpuTempSeries") }], { height: 130, fmt: (v) => `${num(v, 0)} °C`, kind: "temp", label: tempTitle });
+  // No readable sensor now: the chart shows only when there is history to show,
+  // never "Collecting data" under "CPU temperature is not readable".
+  if (temps.length) drawTemp();
+  else loadHistory("cpu.temp").then((d) => { if ((d["cpu.temp"] || []).length >= 2 && show($("#temp-hist"), true)) drawTemp(); });
   bindGo(root);
 }
 
@@ -1340,7 +1454,7 @@ function log(s, root) {
     setHTML($("#lg-table"), `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("tab.log") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(10)}`);
   } else {
     setHTML($("#lg-table"), `<table class="t stackable"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
-      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(e.level)}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}">${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
+      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(eventLevel(e))}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}"${e.key === "job.failed" ? " data-raw" : ""}>${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
   }
   const total = data?.total ?? 0;
   const first = total ? logOpts.page * LOG_PAGE + 1 : 0;

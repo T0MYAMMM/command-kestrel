@@ -1,7 +1,7 @@
 // App shell: tabs, polling (paused when the tab is hidden), notifications,
 // source tooltips, Review dialog, Undo toasts, command palette, language toggle.
 
-import { ago, bytes, capFirst, duration, esc, greeting, hhmm, hhmmss, na, num, prose } from "./fmt.js";
+import { ago, bytes, capFirst, duration, esc, foldNotices, greeting, shape, hhmm, hhmmss, na, num, prose } from "./fmt.js";
 import { applyStatic, lang, levelClass, levelLabel, riskClass, riskLabel, setLang, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
 import * as views from "./views.js";
@@ -55,6 +55,14 @@ export function graceSeconds(s = app.state) {
 }
 
 /** Tab that shows a module's details. */
+/** The daemon's fix count ({ready, manual, held, total}); older daemons: counted here the same way. */
+export function fixCounts(s = app.state) {
+  if (s?.fix_counts) return s.fix_counts;
+  const recs = s?.recommendations || [];
+  const ready = recs.filter((r) => r.available && !r.manual).length, manual = recs.filter((r) => r.manual).length;
+  return { ready, manual, held: recs.filter((r) => !r.available && !r.manual).length, total: ready + manual };
+}
+
 export function moduleTab(module) {
   return { storage: "storage", memory: "memory", battery: "battery", hardware: "battery", system: "log" }[module] || "log";
 }
@@ -93,8 +101,8 @@ function renderTabs() {
     counts.memory = [me.length, lvl(me)];
     counts.processes = [s.procs?.flagged?.length || 0, "watch"];
     counts.battery = [hw.length, lvl(hw)];
-    // Every card on the Suggested fixes tab that can be acted on (manual steps too).
-    counts.actions = [s.recommendations.filter((r) => r.available || r.manual).length, ""];
+    // The daemon's one fix count (ready + by hand), the same number the Command center uses.
+    counts.actions = [fixCounts(s).total, ""];
     const k = s.alerts_count || {};
     const crit = k.critical || 0, watch = k.watch || 0;
     counts.command = [crit + watch, crit ? "critical" : watch ? "watch" : ""];
@@ -129,13 +137,7 @@ function revealActiveTab(instant = false) {
 function tabCue() {
   const strip = document.getElementById("tabs");
   const nav = strip.parentElement;
-  // Tabs go to a row of their own when they do not fit beside the brand and the buttons.
-  const bar = nav.parentElement;
-  if (window.innerWidth > 980) {
-    bar.classList.remove("tabs-row");
-    const side = [...bar.children].filter((x) => x !== nav).reduce((a, x) => a + x.offsetWidth, 0) + 2 * 16;
-    bar.classList.toggle("tabs-row", strip.scrollWidth > bar.clientWidth - side);
-  } else bar.classList.remove("tabs-row");
+  // Tabs get a row of their own below 1100 px (CSS, a fixed breakpoint).
   const more = strip.scrollWidth - strip.clientWidth > 2;
   nav.classList.toggle("more-l", more && strip.scrollLeft > 2);
   nav.classList.toggle("more-r", more && strip.scrollLeft < strip.scrollWidth - strip.clientWidth - 2);
@@ -262,7 +264,8 @@ function attr(source, ts) {
 // ---------- notifications: unread watch/critical only, each links to its tab ----------
 /** The live alert an event was raised for (by id; old rows by title). */
 function liveAlert(e, s) {
-  return s.alerts.find((x) => (e.ref ? x.id === e.ref : x.title === e.title));
+  // By id; older rows by title, then by the title apart from its numbers.
+  return s.alerts.find((x) => x.id === e.ref) || s.alerts.find((x) => x.title === e.title) || s.alerts.find((x) => shape(x.title) === shape(e.title));
 }
 
 function eventTab(e, s) {
@@ -275,7 +278,9 @@ function eventTab(e, s) {
 function renderBell(s) {
   // While the panel is open, "new" is measured from when it was opened.
   const seen = app.seenAtOpen ?? store.get("seen", 0);
-  const important = s.events.filter((e) => ["critical", "watch"].includes(levelClass(e.level)));
+  // Warning and critical rows only (the daemon sends them as `notices`, so resolved
+  // and system rows cannot push them out of view).
+  const important = (s.notices ?? s.events).filter((e) => ["critical", "watch"].includes(levelClass(e.level)));
   const unread = important.filter((e) => e.ts > seen);
   const dot = document.getElementById("bell-dot");
   dot.hidden = unread.length === 0 || !document.getElementById("notif").hidden;
@@ -284,16 +289,10 @@ function renderBell(s) {
   btn.setAttribute("aria-label", unread.length ? `${t("nav.notifications")} (${unread.length})` : t("nav.notifications"));
   const panel = document.getElementById("notif");
   if (panel.hidden) return;
-  // Repeats of one alert (same title and level) fold into one row with
+  // One row per alert across the whole panel: the latest text and level, plus
   // "×N since HH:MM", so a flapping alert cannot fill the panel.
-  const groups = [];
-  for (const e of important) {
-    // Same alert id, or (older rows without one) the same title apart from its numbers.
-    const key = `${e.kind}|${e.ref || String(e.title).replace(/[\d.,]+/g, "#")}|${levelClass(e.level)}`;
-    const g = groups.find((x) => x.key === key);
-    if (g) { g.n++; g.first = e.ts; } else groups.push({ key, e, n: 1, first: e.ts });
-  }
-  const items = groups.slice(0, 12).map((g) => ({ ...g.e, n: g.n, first: g.first }));
+  const groups = foldNotices(important);
+  const items = groups.slice(0, 12).map((g) => ({ ...g.e, ref: g.e.ref || g.id, foldKey: g.key, n: g.n, first: g.first }));
   // Entries are past events: each shows when it happened and, while the alert
   // is still open, what it says now.
   const html = `<div class="sub-head"><span>${esc(t("notif.title"))} <span class="muted small" style="font-weight:400">${esc(t("notif.sub"))}</span></span><a href="#/log" id="notif-all">${esc(t("notif.seeLog"))}</a></div>
@@ -303,8 +302,8 @@ function renderBell(s) {
       const live = e.kind === "alert" ? liveAlert(e, s) : null;
       const now = live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</span>` : "";
       const rep = e.n > 1 ? `<span class="rep small"><span aria-hidden="true">${esc(t("notif.repeat", { n: e.n, time: hhmm(e.first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n: e.n, time: hhmm(e.first) }))}</span></span>` : "";
-      return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}" data-go="${eventTab(e, s)}"><span class="d ${l}" aria-hidden="true">${statusIcon(l)}</span>
-      <span style="flex:1;min-width:0"><b>${prose(e.title)}</b>${rep}${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block">${prose(e.detail || "")}</span>${now}</span>
+      return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}" data-go="${eventTab(e, s)}" data-fold="${esc(e.foldKey)}"><span class="d ${l}" aria-hidden="true">${statusIcon(l)}</span>
+      <span style="flex:1;min-width:0"><b>${prose(e.title)}</b>${rep}${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block"${e.key === "job.failed" ? " data-raw" : ""}>${prose(e.detail || "")}</span>${now}</span>
       <span class="muted small" style="white-space:nowrap;text-align:right">${hhmm(e.ts)}<br>${ago(e.ts)}</span></button></li>`;
     }).join("")}</ul>` : `<p class="muted small" style="margin:0">${esc(t("notif.empty"))}</p>`}`;
   if (panel._html === html) return;

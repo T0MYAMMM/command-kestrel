@@ -428,9 +428,10 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<Value, String> {
     match job {
         "scan_windows" => {
             let root = ctx.cfg.windows_scan_root();
-            let v = ctx
+            let mut v = ctx
                 .host
                 .call("scan", json!({"root": root}), Duration::from_secs(3600))?;
+            mark_scan_ref(ctx, "windows", &mut v);
             ctx.db.put_scan("windows", &v)?;
             let msg = files_in(&v["files"], ju(&v, "/duration_ms").unwrap_or(0));
             set_module(
@@ -525,7 +526,8 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<Value, String> {
 #[cfg(unix)]
 fn scan_unix_job(ctx: &Ctx) -> Result<Value, String> {
     let root = ctx.cfg.unix_scan_root();
-    let v = crate::scan_unix::scan(&root);
+    let mut v = crate::scan_unix::scan(&root);
+    mark_scan_ref(ctx, "unix", &mut v);
     ctx.db.put_scan("unix", &v)?;
     let msg = files_in(&v["files"], ju(&v, "/duration_ms").unwrap_or(0));
     set_module(
@@ -542,6 +544,27 @@ fn scan_unix_job(_ctx: &Ctx) -> Result<Value, String> {
         "Unix folder scan is not available on Windows",
         "Pindai folder Unix tidak tersedia di Windows"
     ))
+}
+
+/// Store the scanned volume's figure at scan time with the scan, so the page
+/// can say when the disk has moved a lot since (`analysis::scan_drift`).
+fn mark_scan_ref(ctx: &Ctx, kind: &str, scan: &mut Value) {
+    let (an, _) = current_analysis(ctx);
+    if let Some((key, value)) = crate::analysis::scan_ref(kind, &an.storage, ctx.mode) {
+        scan["at_scan"] = json!({"key": key, "value": value});
+    }
+}
+
+/// Scans stored before `at_scan` existed: take the figure from history, the
+/// last reading at or before the scan (within six hours).
+pub fn backfill_scan_ref(db: &crate::db::Db, key: &str, ts: u64, scan: &mut Value) {
+    if !scan["at_scan"].is_null() || !scan.is_object() {
+        return;
+    }
+    let from = ts.saturating_sub(6 * HOUR_MS);
+    if let Some(p) = db.history(key, from, ts, 400).unwrap_or_default().last() {
+        scan["at_scan"] = json!({"key": key, "value": p.avg});
+    }
 }
 
 fn set_module(ctx: &Ctx, name: &str, m: Module) {

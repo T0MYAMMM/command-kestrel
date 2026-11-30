@@ -109,6 +109,27 @@ macro_rules! tr {
     };
 }
 
+/// True when an English count takes the singular ("1 file", not "1 files").
+/// `n` is the number as shown, so 0.6 days shown as "1" is singular too.
+pub fn is_one(n: f64) -> bool {
+    (n.round() - 1.0).abs() < f64::EPSILON
+}
+
+/// `tr_n!(n, "1 English {}", "English {}s", "Indonesia {}", args...)`: like `tr!`,
+/// with a singular English text when `n` (as shown) is 1. Indonesian has one form.
+#[macro_export]
+macro_rules! tr_n {
+    ($n:expr, $one:literal, $many:literal, $id:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::i18n::is_id() {
+            format!($id $(, $arg)*)
+        } else if $crate::i18n::is_one(($n) as f64) {
+            format!($one $(, $arg)*)
+        } else {
+            format!($many $(, $arg)*)
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +142,21 @@ mod tests {
         assert_eq!(tr!("{n} alerts", "{n} peringatan"), "3 peringatan");
         set("en");
         assert_eq!(tr!("{} alerts", "{} peringatan", 2), "2 alerts");
+    }
+
+    #[test]
+    fn plural_forms() {
+        with_lang("en", || {
+            let f = |n: f64| tr_n!(n, "{} file", "{} files", "{} file", n);
+            assert_eq!(f(1.0), "1 file");
+            assert_eq!(f(2.0), "2 files");
+            assert_eq!(f(0.0), "0 files");
+            // Shown as "1" after rounding: singular.
+            assert!(is_one(0.6) && is_one(1.4) && !is_one(1.6));
+        });
+        with_lang("id", || {
+            assert_eq!(tr_n!(1, "{} day", "{} days", "{} hari", 1), "1 hari")
+        });
     }
 
     #[test]

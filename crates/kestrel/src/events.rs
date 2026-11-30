@@ -27,6 +27,41 @@ fn s(v: &Value) -> String {
     pick(v)
 }
 
+/// Job errors the daemon writes itself, in both languages. A failed job stores
+/// its error in the language of that moment; these are shown in the current one
+/// (older rows too).
+const JOB_ERRORS: [(&str, &str); 4] = [
+    (
+        "smartctl not installed (install smartmontools)",
+        "smartctl belum terpasang (pasang smartmontools)",
+    ),
+    (
+        "no cleaner_script configured",
+        "cleaner_script belum diatur",
+    ),
+    (
+        "Unix folder scan is not available on Windows",
+        "Pindai folder Unix tidak tersedia di Windows",
+    ),
+    ("statvfs failed", "statvfs gagal"),
+];
+
+/// A stored job error in the current language when it is one of `JOB_ERRORS`.
+fn job_error(v: &Value) -> String {
+    let text = s(v);
+    JOB_ERRORS
+        .iter()
+        .find(|(en, id)| text == *en || text == *id)
+        .map(|(en, id)| {
+            if crate::i18n::is_id() {
+                id.to_string()
+            } else {
+                en.to_string()
+            }
+        })
+        .unwrap_or(text)
+}
+
 fn n(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
 }
@@ -50,7 +85,9 @@ pub fn job_label(job: &str, mode: Option<Mode>) -> String {
 /// Text for what a finished job found (`{"files", "ms"}`, `{"auto_bytes"}` or `{}`).
 pub fn job_result(result: &Value) -> String {
     if let Some(files) = result["files"].as_f64() {
-        return tr!(
+        return tr_n!(
+            files,
+            "{} file in {} s",
             "{} files in {} s",
             "{} file dalam {} dtk",
             fmt_num(files, 0),
@@ -97,7 +134,7 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 "Gagal: {}",
                 job_label(a["job"].as_str().unwrap_or(""), mode)
             ),
-            s(&a["error"]),
+            job_error(&a["error"]),
         ),
         "history.write_failed" => (
             tr!("Could not write history", "Riwayat tidak bisa ditulis"),
@@ -122,7 +159,9 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
         }
         "action.approved" => (
             tr!("Approved: {}", "Disetujui: {}", s(&a["title"])),
-            tr!(
+            tr_n!(
+                n(&a["secs"]),
+                "Starts in {} second; Cancel stops it.",
                 "Starts in {} seconds; Cancel stops it.",
                 "Mulai dalam {} detik; Batalkan menghentikannya.",
                 a["secs"]
@@ -462,6 +501,19 @@ pub fn job_done(job: &str, mode: Mode, result: Value) -> Msg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_job_errors_follow_the_language() {
+        let v = json!({"job": "disk_health", "mode": "linux", "error": "smartctl not installed (install smartmontools)"});
+        let d = crate::i18n::with_lang("id", || render("job.failed", &v).unwrap().1);
+        assert_eq!(d, "smartctl belum terpasang (pasang smartmontools)");
+        let d = crate::i18n::with_lang("en", || {
+            render("job.failed", &json!({"job": "x", "error": "boom"}))
+                .unwrap()
+                .1
+        });
+        assert_eq!(d, "boom", "unknown errors stay as they are");
+    }
 
     #[test]
     fn keys_render_in_both_languages() {

@@ -11,7 +11,6 @@ build = "build.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
-tiny_http = "0.12"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "component", "user"] }
 

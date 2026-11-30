@@ -76,7 +76,9 @@ fn disk_row(an: &Analysis, ex: &Extras, reclaim: u64) -> Value {
         ));
     }
     if let Some(d) = ex.disk_full_days {
-        sub.push_str(&tr!(
+        sub.push_str(&tr_n!(
+            d.max(0.0),
+            " · full in about {} day",
             " · full in about {} days",
             " · penuh dalam sekitar {} hari",
             fmt_num(d.max(0.0), 0)

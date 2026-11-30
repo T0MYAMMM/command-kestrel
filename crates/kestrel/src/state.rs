@@ -13,6 +13,8 @@ pub struct Module {
     pub ts: u64,
     pub data: Value,
     pub source: String,
+    /// At least one reading of this module worked since the daemon started.
+    pub ok_once: bool,
 }
 
 impl Module {
@@ -24,6 +26,7 @@ impl Module {
             ts: now_ms(),
             data,
             source: source.to_string(),
+            ok_once: true,
         }
     }
 
@@ -35,6 +38,7 @@ impl Module {
             ts: now_ms(),
             data: prev.data.clone(),
             source: source.to_string(),
+            ok_once: prev.ok_once,
         }
     }
 

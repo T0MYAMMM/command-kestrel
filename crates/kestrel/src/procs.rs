@@ -460,7 +460,7 @@ mod source {
                                 self.users.get(&id).cloned().unwrap_or(id)
                             })
                             .unwrap_or_default(),
-                        name: name.trim_end_matches(".exe").to_string(),
+                        name: super::strip_exe(&name).to_string(),
                         cmd,
                         state: match p.status() {
                             ProcessStatus::Zombie => 'Z',
@@ -480,9 +480,28 @@ mod source {
     }
 }
 
+/// Process name without its ".exe" (any case), so "ONENOTE.EXE" reads like "chrome".
+#[cfg(any(not(target_os = "linux"), test))]
+pub fn strip_exe(name: &str) -> &str {
+    let n = name.len();
+    if n > 4 && name.is_char_boundary(n - 4) && name[n - 4..].eq_ignore_ascii_case(".exe") {
+        &name[..n - 4]
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exe_is_stripped_in_any_case() {
+        assert_eq!(strip_exe("ONENOTE.EXE"), "ONENOTE");
+        assert_eq!(strip_exe("chrome.exe"), "chrome");
+        assert_eq!(strip_exe("Taskmgr"), "Taskmgr");
+        assert_eq!(strip_exe(".exe"), ".exe");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

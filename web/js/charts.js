@@ -42,7 +42,9 @@ export function yScale(values, kind) {
   if (kind === "bytes") {
     const unit = max >= GIB ? GIB : MIB;
     const name = unit === GIB ? "GiB" : "MiB";
-    const step = Math.max(1, niceStep(max / unit || 1));
+    // Whole steps only (2.5 GiB ticks printed as "3 GiB" read as uneven).
+    const raw = Math.max(1, niceStep(max / unit || 1));
+    const step = Number.isInteger(raw) ? raw : raw < 2 ? 2 : raw < 5 ? 5 : Math.ceil(raw);
     const top = Math.max(step, Math.ceil(max / unit / step) * step);
     const ticks = [];
     for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v * unit);
@@ -143,7 +145,13 @@ function textWidth(txt) {
 /** Same "HH:MM" clock in every language (id-ID would print "18.52"). */
 const clock = (s) => s.replace(/\b(\d{1,2})\.(\d{2})\b/g, "$1:$2");
 
-export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt, emptyText } = {}) {
+/**
+ * Line chart. `span` ([from, to], unix ms) makes the x axis the selected time
+ * range: its ends are labelled (start with its date when that is not today,
+ * the end "now"), not the first and last reading, so a 24-hour axis does not
+ * read "21:31 … 21:24".
+ */
+export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt, emptyText, span } = {}) {
   // A line needs two readings; a lone point would sit on the axis labels.
   series = series.filter((s) => s.points.length >= 2);
   const all = series.flatMap((s) => s.points);
@@ -159,19 +167,30 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
   const gutter = Math.ceil(Math.max(...sc.ticks.map((v) => textWidth(sc.label(v))))) + 10;
   const pad = { l: gutter, r: 8, t: 10, b: 22 };
   const xs = all.map((p) => p[0]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  // With history shorter than the range the axis starts at the first reading,
+  // so a new install does not squeeze its line against the right edge.
+  const x0 = span ? Math.max(span[0], Math.min(...xs)) : Math.min(...xs), x1 = span ? Math.max(span[1], ...xs) : Math.max(...xs);
   const X = (ts) => pad.l + ((ts - x0) / (x1 - x0 || 1)) * (W - pad.l - pad.r);
   const Y = (v) => pad.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - pad.t - pad.b);
   const grid = sc.ticks.map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/>
     <text x="${pad.l - 8}" y="${Y(v) + 4}" text-anchor="end">${esc(sc.label(v))}</text>`).join("");
-  const tf = timeFmt || ((ts) => clock(new Date(ts).toLocaleString(locale(), (x1 - x0) > 2 * 86400e3 ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
+  const long = (x1 - x0) > 2 * 86400e3;
+  const today = new Date().toDateString();
+  const tf = timeFmt || ((ts) => {
+    const d = new Date(ts);
+    if (long) return d.toLocaleString(locale(), { day: "numeric", month: "short" });
+    const hm = clock(d.toLocaleString(locale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+    // A time on another day carries its date, so the two ends never look alike.
+    return span && d.toDateString() !== today ? `${d.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${hm}` : hm;
+  });
+  const endLabel = (ts, i, n) => (span && i === n - 1 && ts >= Date.now() - 120000 ? t("chart.now") : tf(ts));
   // Start, middle and end labels; drop repeats (a short history formats to the same minute).
   const xTicks = [];
   for (const ts of x1 - x0 < 60000 ? [x0] : [x0, (x0 + x1) / 2, x1]) {
     if (!xTicks.length || tf(ts) !== tf(xTicks[xTicks.length - 1])) xTicks.push(ts);
   }
   const anchor = (i) => (xTicks.length === 1 ? "start" : i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle");
-  const xl = xTicks.map((ts, i) => `<text x="${X(ts)}" y="${H - 4}" text-anchor="${anchor(i)}">${esc(tf(ts))}</text>`).join("");
+  const xl = xTicks.map((ts, i) => `<text x="${X(ts)}" y="${H - 4}" text-anchor="${anchor(i)}">${esc(endLabel(ts, i, xTicks.length))}</text>`).join("");
   const paths = series.map((s, i) => {
     if (!s.points.length) return "";
     const color = s.color || SERIES[i];

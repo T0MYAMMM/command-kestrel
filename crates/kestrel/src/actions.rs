@@ -130,8 +130,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 "Perkecil file disk {name} (padatkan VHDX)"
             ),
             summary: tr!(
-                "Gives the empty space inside {name}'s disk file back to {sys}.",
-                "Mengembalikan ruang kosong di dalam file disk {name} ke {sys}."
+                "Gives {sys} back the empty space inside {name}'s disk file.",
+                "Mengembalikan ke {sys} ruang kosong di dalam file disk {name}."
             ),
             est_bytes: Some(r),
             est_label: on_c(&sys, r, true),
@@ -220,8 +220,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 "Perkecil file disk Docker (padatkan VHDX)"
             ),
             summary: tr!(
-                "Gives the empty space in Docker's disk file back to {sys}.",
-                "Mengembalikan ruang kosong di file disk Docker ke {sys}."
+                "Gives {sys} back the empty space in Docker's disk file.",
+                "Mengembalikan ke {sys} ruang kosong di file disk Docker."
             ),
             est_bytes: Some(r),
             est_label: on_c(&sys, r, true),
@@ -266,7 +266,9 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             id: "delete-stale-swap".into(),
             kind: Kind::DeleteStaleSwap { paths: stale.iter().map(|(p, _)| p.clone()).collect() },
             title: tr!("Delete old WSL swap files", "Hapus file swap WSL lama"),
-            summary: tr!(
+            summary: tr_n!(
+                stale.len(),
+                "{} swap file from an earlier WSL session, not in use.",
                 "{} swap files from earlier WSL sessions, not in use.",
                 "{} file swap dari sesi WSL sebelumnya, tidak sedang dipakai.",
                 stale.len()
@@ -450,8 +452,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             .unwrap_or_else(|| tr!("run the cleaner report first", "jalankan laporan cleaner dulu")),
         command: format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {} -Action Clean", ps_quote(cleaner_script)),
         impact: tr!(
-            "Caches are rebuilt when used. Deleted WSL caches free space inside the WSL disk file, not directly on {sys}.",
-            "Cache dibuat ulang saat dipakai. Cache WSL yang dihapus membebaskan ruang di dalam file disk WSL, bukan langsung di {sys}."
+            "Caches are rebuilt when used. Deleted WSL caches free space inside the WSL disk file; {sys} itself gains it only after the file is shrunk.",
+            "Cache dibuat ulang saat dipakai. Cache WSL yang dihapus membebaskan ruang di dalam file disk WSL; {sys} baru mendapatkannya setelah file itu diperkecil."
         ),
         risk: "low",
         risk_detail: tr!(
@@ -583,10 +585,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             id: "hiberfil-off".into(),
             kind: Kind::HiberfilOff,
             title: tr!("Turn off hibernation", "Matikan hibernasi"),
+            // The size is on the meta line ("+12.6 GiB on C:"); the summary says the cost.
             summary: tr!(
-                "Frees {}. You lose Hibernate and Fast Startup.",
-                "Membebaskan {}. Hibernate dan Fast Startup tidak tersedia lagi.",
-                fmt_bytes(hiber as f64)
+                "Deletes the hibernation file. You lose Hibernate and Fast Startup.",
+                "Menghapus file hibernasi. Hibernate dan Fast Startup tidak tersedia lagi."
             ),
             est_bytes: Some(hiber),
             est_label: on_c(&sys, hiber, false),
@@ -1230,6 +1232,17 @@ pub fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String 
 }
 
 /// Total bytes that available plans return to C: (labels made by `on_c`).
+/// The one count of suggested fixes every part of the UI uses (tab badge,
+/// Command center line, its "N more" link): `ready` can be reviewed and run,
+/// `manual` are steps you do by hand, `held` cannot run right now; `total` is
+/// what the tab badge shows (ready + manual).
+pub fn fix_counts(plans: &[Plan]) -> serde_json::Value {
+    let ready = plans.iter().filter(|p| p.available && !p.manual).count();
+    let manual = plans.iter().filter(|p| p.manual).count();
+    let held = plans.iter().filter(|p| !p.available && !p.manual).count();
+    serde_json::json!({"ready": ready, "manual": manual, "held": held, "total": ready + manual})
+}
+
 pub fn total_estimate(plans: &[Plan]) -> u64 {
     plans
         .iter()
@@ -1243,6 +1256,41 @@ pub fn total_estimate(plans: &[Plan]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shared_fix_count() {
+        let plan = |id: &str, available: bool, manual: bool| Plan {
+            id: id.into(),
+            kind: Kind::Manual,
+            title: String::new(),
+            summary: String::new(),
+            est_bytes: None,
+            est_label: String::new(),
+            command: String::new(),
+            impact: String::new(),
+            risk: "low",
+            risk_detail: String::new(),
+            reversible: true,
+            undo: String::new(),
+            needs_admin: false,
+            needs_wsl_shutdown: false,
+            available,
+            unavailable_reason: None,
+            warning: None,
+            manual,
+        };
+        // Six that can run, one by hand (pagefile), one held: the badge says 7.
+        let mut plans: Vec<Plan> = (0..6)
+            .map(|i| plan(&format!("p{i}"), true, false))
+            .collect();
+        plans.push(plan("pagefile", false, true));
+        plans.push(plan("held", false, false));
+        let c = fix_counts(&plans);
+        assert_eq!(c["ready"], 6);
+        assert_eq!(c["manual"], 1);
+        assert_eq!(c["held"], 1);
+        assert_eq!(c["total"], 7, "badge = ready + by hand");
+    }
 
     #[test]
     fn ini_add_to_existing_section() {

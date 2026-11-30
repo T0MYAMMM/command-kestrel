@@ -1,12 +1,11 @@
 //! HTTP API and static UI, bound to 127.0.0.1 only. Host/Origin checks block
 //! DNS-rebinding and cross-site requests; POSTs also need an `X-Kestrel: 1` header.
 
-use std::io::Read;
 use std::path::{Component, Path};
 use std::sync::Arc;
 
+use crate::http::{Method, Request, Response};
 use serde_json::{json, Value};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::actions;
 use crate::collector::{current_analysis, scheduled_tasks, spawn_job};
@@ -15,54 +14,27 @@ use crate::util::now_ms;
 use crate::wsl;
 
 /// Bind and serve forever on `threads` worker threads.
-pub fn serve(ctx: Arc<Ctx>, threads: usize) -> Result<(), String> {
+pub fn serve(ctx: Arc<Ctx>) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", ctx.cfg.server.port);
-    let server =
-        Server::http(&addr).map_err(|e| format!("cannot bind {addr}: {e} (already running?)"))?;
-    let server = Arc::new(server);
-    let mut handles = Vec::new();
-    for i in 0..threads.max(1) {
-        let s = server.clone();
-        let c = ctx.clone();
-        handles.push(
-            std::thread::Builder::new()
-                .name(format!("http-{i}"))
-                .spawn(move || {
-                    while let Ok(req) = s.recv() {
-                        handle(&c, req);
-                    }
-                }),
-        );
-    }
-    for h in handles.into_iter().flatten() {
-        let _ = h.join();
-    }
-    Ok(())
+    crate::http::serve(&addr, Arc::new(move |req| handle(&ctx, req)))
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
-}
-
-fn json_response(status: u16, v: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+fn json_response(status: u16, v: &Value) -> Response {
     Response::from_data(v.to_string().into_bytes())
         .with_status_code(status)
-        .with_header(header("Content-Type", "application/json; charset=utf-8"))
-        .with_header(header("Cache-Control", "no-store"))
+        .with_header("Content-Type", "application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
 }
 
 fn get_header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str())
+    req.header(name)
 }
 
 fn allowed_host(host: &str, port: u16) -> bool {
     host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
 }
 
-fn handle(ctx: &Arc<Ctx>, mut req: Request) {
+fn handle(ctx: &Arc<Ctx>, req: Request) {
     let port = ctx.cfg.server.port;
     let host_ok = get_header(&req, "Host").is_some_and(|h| allowed_host(h, port));
     let origin_ok = get_header(&req, "Origin").is_none_or(|o| {
@@ -79,7 +51,7 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
     let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     let path = path.to_string();
     let q = parse_query(query);
-    let method = req.method().clone();
+    let method = req.method();
     if method == Method::Post && get_header(&req, "X-Kestrel") != Some("1") {
         let _ = req.respond(json_response(
             403,
@@ -87,10 +59,11 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
         ));
         return;
     }
-    let mut body = String::new();
-    if method == Method::Post {
-        let _ = req.as_reader().take(64 * 1024).read_to_string(&mut body);
-    }
+    let body = if method == Method::Post {
+        req.body_str()
+    } else {
+        String::new()
+    };
     let result: Result<Value, (u16, String)> = match (&method, path.as_str()) {
         (Method::Get, "/api/health") => Ok(json!({"ok": true, "ts": now_ms()})),
         (Method::Get, "/api/state") => Ok(state_json(
@@ -264,8 +237,12 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "extras": ex,
         "recommendations": plans,
         "reclaim_estimate": actions::total_estimate(&plans),
+        "fix_counts": actions::fix_counts(&plans),
         "runs": runs_named(ctx, 10, &plans),
         "events": ctx.db.events(25).unwrap_or_default(),
+        // Recent activity (no system or "Resolved" rows) and the notifications panel.
+        "activity": ctx.db.events_page(&crate::db::EventQuery { limit: 40, activity: true, ..Default::default() }).map(|r| r.0).unwrap_or_default(),
+        "notices": ctx.db.events_page(&crate::db::EventQuery { limit: 60, important: true, ..Default::default() }).map(|r| r.0).unwrap_or_default(),
         "maintenance": maintenance_json(ctx),
         "thresholds": {
             "targets": {"storage_free_pct": ctx.cfg.targets.storage_free_pct, "memory_available_pct": ctx.cfg.targets.memory_available_pct, "battery_health_pct": ctx.cfg.targets.battery_health_pct},
@@ -436,6 +413,7 @@ fn event_query(q: &std::collections::HashMap<String, String>) -> crate::db::Even
         kind,
         offset: num("offset").unwrap_or(0).min(u32::MAX as u64) as u32,
         limit: num("limit").unwrap_or(50).clamp(1, 1000) as u32,
+        ..Default::default()
     }
 }
 
@@ -517,10 +495,10 @@ fn serve_static(ctx: &Ctx, req: Request, path: &str) {
     match data {
         Some(data) => {
             let resp = Response::from_data(data)
-                .with_header(header("Content-Type", content_type(rel)))
-                .with_header(header("Cache-Control", "no-cache"))
-                .with_header(header("X-Content-Type-Options", "nosniff"))
-                .with_header(header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'"));
+                .with_header("Content-Type", content_type(rel))
+                .with_header("Cache-Control", "no-cache")
+                .with_header("X-Content-Type-Options", "nosniff")
+                .with_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'");
             let _ = req.respond(resp);
         }
         None => {

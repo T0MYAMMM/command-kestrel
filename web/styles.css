@@ -87,7 +87,8 @@ a { color: inherit; }
 [hidden] { display: none !important; }
 
 .app {
-  max-width: 1440px;
+  /* the same 24 px margin on every side, also when the window is 1440 px wide */
+  max-width: min(1440px, calc(100% - 48px));
   margin: 24px auto;
   padding: 18px 22px 26px;
   background: var(--frame);
@@ -226,10 +227,25 @@ a { color: inherit; }
 .hero-right { grid-area: right; align-self: start; min-width: 0; }
 .hero-health { grid-area: health; min-width: 0; }
 /* short briefing (few alerts): health sits under it instead of under the gauge */
-.hero.health-left { grid-template-areas: "left mid right" "health mid right"; }
-.hero.health-left .hero-right { align-self: stretch; }
-.hero.health-left .hero-right .panel { height: 100%; display: flex; flex-direction: column; }
-.hero.health-left .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+@media (min-width: 1241px) {
+  .hero.health-left { grid-template-areas: "left mid right" "health mid right"; }
+  .hero.health-left .hero-right { align-self: stretch; }
+  .hero.health-left .hero-right .panel { height: 100%; display: flex; flex-direction: column; }
+  .hero.health-left .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+  /* short briefing and a tall gauge: health is a wide row under the briefing and
+     the drawing (bars side by side), the gauge spans the right column */
+  .hero.health-wide { min-height: 0; grid-template-areas: "left mid right" "health health right"; grid-template-rows: 1fr auto; }
+  .hero.health-wide .hero-scene { min-height: 260px; }
+  .hero.health-wide .hero-right { align-self: stretch; }
+  .hero.health-wide .hero-right .panel { height: 100%; display: flex; flex-direction: column; }
+  .hero.health-wide .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+  .hero.health-wide .hbars { flex-direction: row; gap: 28px; justify-content: stretch; }
+  .hero.health-wide .hbar { flex: 1 1 0; min-width: 0; }
+  /* the briefing fills its row; its "Made by fixed rules" line sits at the bottom */
+  .hero.health-wide .hero-left { align-self: stretch; }
+  .hero.health-wide .hero-left .panel { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .hero.health-wide .brief-meta { margin-top: auto; }
+}
 .hero-health .brief-title { margin-bottom: 2px; }
 /* the health panel takes the rest of the column; its bars spread over it */
 .hero-health .panel { height: 100%; display: flex; flex-direction: column; }
@@ -265,7 +281,8 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .attn.healthy .ic { background: var(--ok); }
 
 .hbar { margin: 10px 0 2px; }
-.hbar-top { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; gap: 8px; flex-wrap: wrap; }
+/* label, then "value · aim" on the next line: the same shape for every bar in every language */
+.hbar-top { display: flex; flex-direction: column; align-items: flex-start; font-size: 12px; gap: 2px; }
 .hbar-top b { font-weight: 600; }
 .hbar-track { position: relative; height: 6px; border-radius: var(--r-pill); background: var(--s4); box-shadow: inset 0 0 0 1px var(--line-strong); margin-top: 6px; }
 .hbar-fill { position: absolute; inset: 0 auto 0 0; border-radius: var(--r-pill); transition: width .3s var(--ease); }
@@ -411,12 +428,27 @@ table.t tr.hl td { background: #fff7e8; }
 /* the column that should take the spare width (long text), and a readable event column */
 table.t td.grow { width: 100%; max-width: 0; }
 table.t td.grow .ellipsis, table.t td.grow .cell-btn.ellipsis { max-width: 100%; }
-table.t td.ev { min-width: 13em; }
+table.t td.ev { min-width: 16em; width: 34%; }
+/* the Log's detail column shares the width with the event column instead of taking all of it */
+#lg-table td.grow { width: 66%; }
 /* long headers over short numbers wrap instead of widening the table */
 table.t.wrap-head th { white-space: normal; vertical-align: bottom; }
-/* tab strip on its own row when it does not fit beside the brand and the buttons */
-.topbar.tabs-row { flex-wrap: wrap; row-gap: 12px; }
-.topbar.tabs-row .tabs { order: 3; flex-basis: 100%; }
+/* the language, search and bell controls always sit at the right edge */
+.top-actions { margin-left: auto; }
+/* tab strip on its own row below a fixed width (not a measured one, so a badge
+   appearing never makes the header jump between one and two rows) */
+@media (max-width: 1100px) {
+  .topbar { flex-wrap: wrap; row-gap: 12px; }
+  .topbar .tabs { order: 3; flex-basis: 100%; }
+  /* row 1 has room again: the wordmark and the Search label come back */
+  .topbar .brand > span:last-child { display: inline; }
+}
+@media (min-width: 621px) and (max-width: 1100px) {
+  /* Processes fits its card: the user column (nearly always you) goes; search still finds it */
+  #pr-table .c-user { display: none; }
+  .topbar .pill-btn .lbl { display: inline; }
+  .topbar .pill-btn { width: auto; padding: 0 13px; }
+}
 .ellipsis { max-width: min(360px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .na { color: var(--ink-3); }
 .maint { display: flex; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
@@ -564,13 +596,16 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   /* gauge | its legend as a list, side by side and centred: no blank band */
   .hero-right .gauge-body { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 340px); justify-content: center; gap: 8px 32px; align-items: center; }
   .hero-right .mini-stats { border-top: 0; margin-top: 0; padding-top: 0; }
+  /* short briefing: health goes straight under it, the gauge takes the full row below */
+  .hero.health-left { grid-template-areas: "left mid" "health mid" "right right"; grid-template-rows: auto 1fr auto; }
+  .hero.health-left .hero-right, .hero.health-left .hero-right .panel { height: auto; }
   /* every tab fits: the search button keeps its icon, the wordmark goes */
   .brand > span:last-child { display: none; }
   .pill-btn .lbl { display: none; }
   .pill-btn { width: 38px; padding: 0; }
 }
 @media (max-width: 980px) {
-  .app { margin: 0; border-radius: 0; padding: 14px 16px 22px; min-height: 100vh; }
+  .app { margin: 0; max-width: none; border-radius: 0; padding: 14px 16px 22px; min-height: 100vh; }
   .topbar { flex-wrap: wrap; }
   .tabs { order: 3; flex-basis: 100%; justify-content: flex-start; }
   .hero { grid-template-columns: minmax(0, 1fr); grid-template-areas: "left" "health" "mid" "right"; grid-template-rows: auto; }
@@ -615,7 +650,7 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   /* tables become stacked rows: line 1 name + value or pill, line 2 details */
   table.t.stackable, table.t.stackable tbody { display: block; }
   table.t.stackable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  table.t.stackable tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  table.t.stackable tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
   table.t.stackable tr:last-child { border-bottom: 0; }
   table.t.stackable tr::after { content: ""; order: 3; flex-basis: 100%; }
   table.t.stackable td { display: block; padding: 0; border: 0; text-align: left; min-width: 0; max-width: none; width: auto; }
@@ -623,13 +658,11 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   table.t.stackable td.s-val { order: 2; flex: none; margin-left: auto; text-align: right; }
   table.t.stackable td.s-meta { order: 4; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
   table.t.stackable td.s-meta div { display: inline; margin-left: .4em; }
-  table.t.stackable td.s-meta + td.s-meta::before { content: "·"; margin-right: 10px; }
   table.t.stackable td.s-detail { order: 5; flex-basis: 100%; font-size: 12px; color: var(--ink-3); }
   table.t.stackable td.s-act { order: 6; flex-basis: 100%; }
   table.t.stackable td.s-act .btn { width: 100%; }
   table.t.stackable td.s-empty, table.t.stackable td.s-hide { display: none; }
   table.t.stackable td[data-k]::before { content: attr(data-k) " "; color: var(--ink-3); }
-  table.t.stackable td.s-meta + td.s-meta[data-k]::before { content: "·\00a0\00a0\00a0" attr(data-k) " "; margin-right: 0; }
   table.t.stackable .ellipsis, table.t.stackable .cell-btn.ellipsis { max-width: 100%; }
   table.t.stackable tr.hl { background: #fff7e8; }
   table.t.stackable tr.hl td { background: none; }
@@ -644,8 +677,15 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   .modal-foot .btn { flex: 1 1 auto; }
   .stat-grid, .stat-grid.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* processes: name, CPU and memory fit on a phone screen */
-  #pr-table td:first-child { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* a long name wraps to a second line instead of being cut (a title never opens on touch) */
+  #pr-table td:first-child { max-width: 128px; overflow-wrap: anywhere; white-space: normal; line-height: 1.25; }
   #pr-table th, #pr-table td { padding-left: 6px; padding-right: 6px; }
+  /* a title never opens on touch: cut text wraps instead (details, cache rows, palette) */
+  table.t.stackable .ellipsis { white-space: normal; overflow: visible; max-width: none; overflow-wrap: anywhere; }
+  .bar-list .lab { white-space: normal; overflow-wrap: anywhere; }
+  table.t td.ellipsis { white-space: normal; overflow-wrap: anywhere; max-width: none; }
+  .pal-list li { flex-wrap: wrap; row-gap: 4px; }
+  .pal-list li .lab { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* ---------- language toggle ---------- */
@@ -669,7 +709,8 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
 .consumer-grid:has(> .consumer:nth-child(-n+3):last-child) { grid-template-columns: repeat(auto-fit, minmax(240px, 360px)); }
 /* folder card with the row to itself: caches | largest home folders */
 .st-split { display: grid; gap: 0 28px; min-height: 0; }
-.card.wide .st-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1 1 auto; }
+/* (only above 980 px: the narrow-screen rule earlier in this file must not lose to this one) */
+@media (min-width: 981px) { .card.wide .st-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1 1 auto; } }
 .card.wide .st-split > .fill-col { min-height: 0; }
 .st-split > div { min-width: 0; }
 .consumer-grid .consumer { padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -699,3 +740,7 @@ pre.code.steps { white-space: pre-wrap; word-break: normal; font-family: inherit
 .cpu-split { display: grid; grid-template-columns: minmax(110px, 32%) minmax(0, 1fr); gap: 12px 28px; flex: 1 1 auto; }
 .stat-col { display: grid; gap: 14px; align-content: start; }
 @media (max-width: 620px) { .cpu-split { grid-template-columns: minmax(0, 1fr); } .stat-col { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* "Needs attention" with nothing in it: one quiet line with a healthy mark */
+.attn-none { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; }
+.ic-inline { display: inline-grid; place-items: center; }
+.ic-inline.healthy { color: var(--ok); }

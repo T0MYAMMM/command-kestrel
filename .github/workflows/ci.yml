@@ -37,6 +37,8 @@ jobs:
         run: cargo test -p kestrel -p kestrel-desk
       - name: JavaScript syntax
         run: for f in web/js/*.js; do node --check "$f"; done
+      - name: JavaScript unit tests
+        run: node --test scripts/tests/*.test.mjs
 
   cross:
     name: Type-check Windows and macOS (from Linux)

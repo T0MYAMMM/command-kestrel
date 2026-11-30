@@ -27,6 +27,14 @@
 //   pageOverflow / cardOverflow   R5: horizontal overflow of the page / of a card
 //   rawIds        R3: visible text that looks like an API, path, key, file or id
 //   langLeaks     R5: words of the other language (glossary terms allowed)
+//   heroGaps      R1: the top section (hero): blank space between panels stacked
+//                 in one column, and blank bands above, inside or below a
+//                 panel's content (e.g. a gauge floating in a stretched card)
+//   wideTables    R5: a table wider than its card (it scrolls sideways) at
+//                 ≥ 621 px; on a phone only tables marked data-keep may scroll
+//   duplicateAlerts  the notifications panel shows one alert in two rows
+//   copy          R5: "::" ("C::"), doubled punctuation (".." , "C:."),
+//                 singular counts with a plural noun ("1 processes", "1 seconds")
 (() => {
   const SKIP = ".sr-only, .src-tip, .chart-tip, .toast-zone, [hidden], dialog:not([open])";
   const visible = (el) => {
@@ -232,8 +240,11 @@
       const cs = getComputedStyle(el);
       if (cs.overflowX === "visible" || cs.overflowX === "auto" || cs.overflowX === "scroll") continue;
       if (cs.textOverflow !== "ellipsis" && cs.whiteSpace !== "nowrap") continue;
-      const readable = el.closest("[title], [data-src], [aria-expanded], [data-tip]");
-      if (!readable || !(readable.getAttribute("title") || readable.dataset.src || readable.hasAttribute("aria-expanded") || readable.dataset.tip)) out.push(`${label(el)}: "${el.textContent.trim().slice(0, 50)}"`);
+      // On a phone (≤ 620 px) a title or hover tooltip never opens: only an
+      // expand button (aria-expanded) makes cut text readable there.
+      const touch = innerWidth <= 620;
+      const readable = el.closest(touch ? "[aria-expanded]" : "[title], [data-src], [aria-expanded], [data-tip]");
+      if (!readable || !(touch || readable.getAttribute("title") || readable.dataset.src || readable.hasAttribute("aria-expanded") || readable.dataset.tip)) out.push(`${label(el)}: "${el.textContent.trim().slice(0, 50)}"${touch ? " (hover-only on touch)" : ""}`);
     }
     return out;
   }
@@ -270,7 +281,8 @@
       for (const c of table.querySelectorAll("td, th")) {
         if (!visible(c)) continue;
         for (const el of [c, ...c.querySelectorAll("*")]) {
-          if (!el.textContent.trim() || el.scrollWidth <= el.clientWidth + 1) continue;
+          // Screen-reader-only text is clipped on purpose.
+          if (el.closest(".sr-only") || !el.textContent.trim() || el.scrollWidth <= el.clientWidth + 1) continue;
           const cs = getComputedStyle(el);
           if (cs.overflowX === "visible" || cs.textOverflow === "ellipsis") continue;
           clipped.push(`${label(wrap)}: "${el.textContent.trim().slice(0, 40)}"`);
@@ -431,6 +443,93 @@
     return [...new Set(out)];
   }
 
+  // (h) The top section (hero): blank between stacked panels of one column and
+  // blank bands inside a panel (above, between or below its content).
+  function heroGaps(root) {
+    const out = [];
+    const hero = root.querySelector(".hero");
+    if (!hero || !visible(hero)) return out;
+    const items = [...hero.children].filter(visible).map((k) => ({ k, r: k.getBoundingClientRect() }));
+    for (const a of items) {
+      // The next item below a in the same column.
+      const below = items.filter((b) => b !== a && b.r.top >= a.r.bottom - 4 && b.r.left < a.r.right - 4 && b.r.right > a.r.left + 4).sort((x, y) => x.r.top - y.r.top)[0];
+      if (!below) continue;
+      const panel = a.k.querySelector(".panel") || a.k;
+      const gap = Math.round(below.r.top - contentBottom(panel) - (parseFloat(getComputedStyle(panel).paddingBottom) || 0));
+      if (gap > 48) out.push(`${label(a.k)} → ${label(below.k)}: ${gap} px blank between them`);
+    }
+    const range = document.createRange();
+    for (const panel of hero.querySelectorAll(".panel")) {
+      if (!visible(panel)) continue;
+      const pr = panel.getBoundingClientRect(), cs = getComputedStyle(panel);
+      const top = pr.top + parseFloat(cs.paddingTop), bottom = pr.bottom - parseFloat(cs.paddingBottom);
+      const spans = [];
+      for (const el of panel.querySelectorAll(CONTENT)) if (visible(el) && !el.closest("svg svg")) { const r = el.getBoundingClientRect(); spans.push([r.top, r.bottom]); }
+      const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.textContent.trim() || !visible(n.parentElement) || n.parentElement.closest("svg")) continue;
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) spans.push([r.top, r.bottom]);
+      }
+      if (!spans.length) continue;
+      spans.sort((x, y) => x[0] - y[0]);
+      let y = top;
+      const gaps = [];
+      for (const [t0, t1] of spans) { if (t0 - y > 0) gaps.push([y, t0]); y = Math.max(y, t1); }
+      gaps.push([y, bottom]);
+      for (const [g0, g1] of gaps) if (g1 - g0 > 56) out.push(`${label(panel)}: ${Math.round(g1 - g0)} px blank ${g1 >= bottom - 1 ? "under its content" : g0 <= top + 1 ? "above its content" : "inside"}`);
+    }
+    return out;
+  }
+
+  // (i) Tables wider than their card (they scroll sideways).
+  function wideTables(root) {
+    const out = [];
+    for (const wrap of root.querySelectorAll(".table-wrap")) {
+      if (!visible(wrap)) continue;
+      const table = wrap.querySelector("table");
+      if (!table || table.offsetWidth <= wrap.clientWidth + 1) continue;
+      if (innerWidth <= 620 && wrap.dataset.keep) continue;
+      out.push(`${label(wrap)}: table ${table.offsetWidth} px in ${wrap.clientWidth} px`);
+    }
+    return out;
+  }
+
+  // (j) One alert shown twice in the notifications panel.
+  function duplicateAlerts() {
+    const panel = document.querySelector("#notif:not([hidden])");
+    if (!panel) return [];
+    const seen = new Map(), out = [];
+    for (const b of panel.querySelectorAll("[data-fold]")) {
+      const k = b.dataset.fold;
+      if (seen.has(k)) out.push(`"${b.querySelector("b")?.textContent.trim().slice(0, 50)}" twice (${k})`);
+      seen.set(k, true);
+    }
+    // Rows whose titles differ only in numbers are the same alert too.
+    const shapes = new Map();
+    for (const b of panel.querySelectorAll(".notif-item b")) {
+      const k = b.textContent.trim().replace(/[\d.,]+/g, "#");
+      if (shapes.has(k)) out.push(`"${b.textContent.trim().slice(0, 50)}" looks like another row`);
+      shapes.set(k, true);
+    }
+    return [...new Set(out)];
+  }
+
+  // (k) Copy patterns: "C::", doubled punctuation, "1 processes".
+  const COPY = [
+    [/[^:\s]::(?!\w)|\w:: /, "double colon"],
+    [/(?<!\.)\.\.(?!\.)/, "doubled full stop"],
+    [/\b[A-Z]:\.(\s|$)/, "drive letter + full stop"],
+    [/(^|[^\d.,])1 (seconds|minutes|hours|days|files|folders|processes|readings|alerts|fixes|errors|cycles|processors|times|items|distros|plans|caches|cores|swap files)\b/, "singular count, plural noun"],
+  ];
+  function copy(root) {
+    const out = [];
+    for (const { el, txt } of visibleText(root)) {
+      for (const [re, what] of COPY) if (re.test(txt)) out.push(`${label(el)}: ${what} in "${txt.slice(0, 70)}"`);
+    }
+    return [...new Set(out)];
+  }
+
   window.kestrelAudit = (opts = {}) => {
     const view = document.querySelector(".view:not([hidden])");
     const dlg = document.querySelector("dialog[open]");
@@ -475,6 +574,10 @@
       pageOverflow, cardOverflow,
       rawIds: rawIds(root).slice(0, 20),
       langLeaks: langLeaks(root).slice(0, 20),
+      heroGaps: layer ? [] : heroGaps(scope).slice(0, 10),
+      wideTables: wideTables(scope).slice(0, 10),
+      duplicateAlerts: duplicateAlerts(),
+      copy: copy(root).slice(0, 15),
     };
   };
   return window.kestrelAudit();

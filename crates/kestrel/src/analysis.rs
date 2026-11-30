@@ -35,6 +35,18 @@ fn cpu_temp_floor(t: &crate::config::Thresholds, open: bool) -> f64 {
     }
 }
 
+/// After a start, sources such as the WSL helper need a moment. A module that
+/// has not worked once yet is not reported as unavailable during this window,
+/// so a restart does not log "unavailable" followed by "available again".
+pub const STARTUP_GRACE_MS: u64 = 90_000;
+
+/// True while a failing module is still inside the startup grace window:
+/// the daemon started less than `STARTUP_GRACE_MS` ago and the module has not
+/// had one good reading since.
+fn in_startup_grace(st: &State, m: &crate::state::Module) -> bool {
+    !m.ok_once && now_ms().saturating_sub(st.started_ms) < STARTUP_GRACE_MS
+}
+
 /// Hold window (ms) of an alert id before it may resolve; 0 = at once.
 pub fn hold_ms(id: &str, cfg: &Config) -> u64 {
     if HELD_ALERTS.contains(&id) {
@@ -359,7 +371,7 @@ fn storage_view(st: &State, mode: Mode) -> Value {
         v.push(json!({"key": "windows", "label": tr!("Everything else on {sys}", "Lainnya di {sys}"), "bytes": c_used.saturating_sub(known), "kind": "windows"}));
         v
     };
-    json!({
+    let mut out = json!({
         "volumes": volumes,
         "c": c,
         "system_volume_name": c.as_ref().map(volume_name),
@@ -391,7 +403,52 @@ fn storage_view(st: &State, mode: Mode) -> Value {
         "scan_unix": st.scan_unix.json(),
         "cleaner": st.cleaner.json(),
         "ts": st.host_storage.ts,
-    })
+    });
+    // A folder scan says what was on the disk when it ran; when the disk moved a
+    // lot since, the page says so next to the scan's numbers.
+    for (field, kind) in [("scan_windows", "windows"), ("scan_unix", "unix")] {
+        let now = scan_ref(kind, &out, mode).map(|r| r.1);
+        if let Some(d) = scan_drift(&out[field]["data"], now) {
+            out[field]["drift_bytes"] = json!(d);
+        }
+    }
+    out
+}
+
+/// A folder scan is out of date once the volume it covers moved by more than this.
+pub const SCAN_DRIFT_BYTES: f64 = 5.0 * GIB;
+
+/// The figure a folder scan's sizes depend on, as (history key, current value):
+/// free space on the system volume (Windows scan, Unix scan outside WSL) or the
+/// current distro's real data (Unix scan inside WSL). `storage` is `storage_view`.
+pub fn scan_ref(kind: &str, storage: &Value, mode: Mode) -> Option<(String, f64)> {
+    if kind == "unix" && mode.in_guest() {
+        let d = storage["distros"]
+            .as_array()?
+            .iter()
+            .find(|d| d["is_current"] == true)?;
+        return Some((
+            format!("distro.{}.used", d["name"].as_str()?),
+            jf(d, "/used_bytes")?,
+        ));
+    }
+    Some(("sys.free".into(), jf(storage, "/c/free")?))
+}
+
+/// History key of `scan_ref` without a current reading (used at startup).
+pub fn scan_ref_key(kind: &str, mode: Mode, distro: Option<&str>) -> Option<String> {
+    if kind == "unix" && mode.in_guest() {
+        return distro.map(|n| format!("distro.{n}.used"));
+    }
+    Some("sys.free".into())
+}
+
+/// How far the scanned volume moved since the scan (now − at scan), when that is
+/// more than `SCAN_DRIFT_BYTES`; `scan` is the stored scan with its `at_scan` value.
+pub fn scan_drift(scan: &Value, now: Option<f64>) -> Option<f64> {
+    let then = jf(scan, "/at_scan/value")?;
+    let d = now? - then;
+    (d.abs() > SCAN_DRIFT_BYTES).then_some(d)
 }
 
 /// Windows folder scan envelope; the note is set here so it follows the
@@ -662,7 +719,9 @@ fn alerts(
                 "disk-full-soon",
                 "critical",
                 "storage",
-                tr!(
+                tr_n!(
+                    days,
+                    "{} full in about {} day",
                     "{} full in about {} days",
                     "{} penuh dalam sekitar {} hari",
                     cap(&sys_name),
@@ -677,7 +736,9 @@ fn alerts(
                 "disk-full-soon",
                 "watch",
                 "storage",
-                tr!(
+                tr_n!(
+                    days,
+                    "{} full in about {} day",
                     "{} full in about {} days",
                     "{} penuh dalam sekitar {} hari",
                     cap(&sys_name),
@@ -887,7 +948,7 @@ fn alerts(
                     fmt_bytes(held as f64)
                 ),
                 tr!(
-                    "Windows can get it back: see 'Return idle WSL memory' in Suggested fixes.",
+                    "Windows can get it back: see 'Return idle WSL memory to Windows' in Suggested fixes.",
                     "Windows bisa mendapatkannya kembali: lihat 'Kembalikan memori WSL yang menganggur' di Saran perbaikan."
                 ),
                 "vmmemWSL working set − /proc/meminfo used",
@@ -930,7 +991,9 @@ fn alerts(
         if let (Some(d), Some(fc)) = (ju(&b, "/design_mwh"), ju(&b, "/full_mwh")) {
             *signals += 1;
             let h = fc as f64 / d as f64 * 100.0;
-            let detail = tr!(
+            let detail = tr_n!(
+                ju(&b, "/cycle_count").unwrap_or(0),
+                "Full charge {} mWh of {} mWh design, {} cycle.",
                 "Full charge {} mWh of {} mWh design, {} cycles.",
                 "Kapasitas penuh {} mWh dari desain {} mWh, {} siklus.",
                 fc,
@@ -1069,7 +1132,9 @@ fn alerts(
                     "ssd-media",
                     "watch",
                     "hardware",
-                    tr!(
+                    tr_n!(
+                        h["media_errors"].as_f64().unwrap_or(0.0),
+                        "{model}: {} media error",
                         "{model}: {} media errors",
                         "{model}: {} media error",
                         h["media_errors"]
@@ -1128,6 +1193,9 @@ fn alerts(
     ] {
         if !m.ok && m.ts > 0 {
             if key == "Docker" && st.host_fast.data["docker_running"] != true {
+                continue;
+            }
+            if in_startup_grace(st, m) {
                 continue;
             }
             push(
@@ -1577,6 +1645,121 @@ mod tests {
         assert_eq!(hold_ms("cpu-temp", &cfg), 600_000);
         assert_eq!(hold_ms("mem-low", &cfg), 600_000);
         assert_eq!(hold_ms("disk-free-C", &cfg), 0);
+    }
+
+    #[test]
+    fn oscillating_cpu_temp_raises_once_and_resolves_once() {
+        // Readings swing around the 91 °C threshold every minute. With the
+        // 5 °C band and the 10 min hold the Log gets one raise and one resolve.
+        let db = crate::db::Db::memory();
+        let mut st = sample_state();
+        let mut cfg = Config::default();
+        cfg.thresholds.cpu_temp_c_watch = 91.0;
+        cfg.thresholds.cpu_temp_resolve_margin_c = 5.0;
+        cfg.thresholds.alert_resolve_minutes = 10.0;
+        let mut counts = (0usize, 0usize);
+        let minute = |counts: &mut (usize, usize), st: &mut State, m: u64, c: f64| {
+            st.host_fast.data["cpu"] = json!({"temps_c": [{"zone": "a", "celsius": c}]});
+            let ex = Extras {
+                open_alerts: db.open_alerts(),
+                ..Extras::default()
+            };
+            let cur: Vec<(String, String)> = analyze(st, &cfg, &ex, crate::platform::Mode::Wsl)
+                .alerts
+                .iter()
+                .filter(|a| a.id == "cpu-temp")
+                .map(|a| (a.id.clone(), a.level.to_string()))
+                .collect();
+            let (new, gone) = db
+                .sync_alerts_at(1_000_000 + m * 60_000, &cur, |id| hold_ms(id, &cfg))
+                .unwrap();
+            counts.0 += new.len();
+            counts.1 += gone.len();
+        };
+        let swing = [89.0, 91.0, 88.0, 92.0, 87.0, 91.0, 86.5, 93.0, 90.0, 89.0];
+        for (m, c) in swing.iter().cycle().take(40).enumerate() {
+            minute(&mut counts, &mut st, m as u64, *c);
+        }
+        // A short dip below the band, then hot again inside the hold window.
+        for m in 40..43 {
+            minute(&mut counts, &mut st, m, 84.0);
+        }
+        minute(&mut counts, &mut st, 43, 91.0);
+        assert_eq!(counts, (1, 0), "flapping readings: one open alert");
+        // Cool for good: resolves once, only after 10 minutes below 86 °C.
+        for m in 44..53 {
+            minute(&mut counts, &mut st, m, 80.0);
+        }
+        assert_eq!(counts.1, 0, "still inside the 10 min hold");
+        for m in 53..70 {
+            minute(&mut counts, &mut st, m, 80.0);
+        }
+        assert_eq!(counts, (1, 1));
+    }
+
+    #[test]
+    fn no_module_unavailable_alert_during_startup_grace() {
+        let mut st = sample_state();
+        let cfg = Config::default();
+        let failing = |prev: &crate::state::Module| {
+            crate::state::Module::failed(prev, "helper starting".into(), "helper")
+        };
+        let module_alerts = |st: &State| {
+            analyze(st, &cfg, &Extras::default(), crate::platform::Mode::Wsl)
+                .alerts
+                .iter()
+                .filter(|a| a.id.starts_with("module-"))
+                .count()
+        };
+        // Just started, the helper has not answered once yet: no alert.
+        st.started_ms = now_ms();
+        st.battery = failing(&crate::state::Module::default());
+        assert_eq!(module_alerts(&st), 0, "before the first reading");
+        // It worked once and then failed: a real outage, reported at once.
+        st.battery = failing(&crate::state::Module::ok(json!({}), "helper"));
+        assert_eq!(module_alerts(&st), 1, "failed after a good reading");
+        // Still failing after the grace window: reported.
+        st.started_ms = now_ms() - STARTUP_GRACE_MS - 1;
+        st.battery = failing(&crate::state::Module::default());
+        assert_eq!(module_alerts(&st), 1, "after the grace window");
+    }
+
+    #[test]
+    fn stale_scan_reports_how_far_the_volume_moved() {
+        let mut st = sample_state();
+        let cfg = Config::default();
+        // Scanned when C: had 4 GiB free; it has 4 GiB now: not stale.
+        st.scan_windows = crate::state::Module::ok(
+            json!({"categories": [], "top_folders": [], "at_scan": {"key": "sys.free", "value": 4.0 * GIB}}),
+            "scan",
+        );
+        let drift = |st: &State| {
+            analyze(st, &cfg, &Extras::default(), crate::platform::Mode::Wsl).storage
+                ["scan_windows"]["drift_bytes"]
+                .as_f64()
+        };
+        assert_eq!(drift(&st), None);
+        // 79 GiB free at scan time, 4 GiB now: 75 GiB less free since the scan.
+        st.scan_windows.data["at_scan"]["value"] = json!(79.0 * GIB);
+        assert_eq!(drift(&st).map(|d| (d / GIB).round()), Some(-75.0));
+        // Small moves stay quiet; scans without a reference value too.
+        assert_eq!(
+            scan_drift(&json!({"at_scan": {"value": 0.0}}), Some(4.0 * GIB)),
+            None
+        );
+        assert_eq!(scan_drift(&json!({}), Some(100.0 * GIB)), None);
+        // Inside WSL the Unix scan follows the current distro's real data.
+        let storage = analyze(&st, &cfg, &Extras::default(), crate::platform::Mode::Wsl).storage;
+        assert_eq!(
+            scan_ref_key("unix", crate::platform::Mode::Wsl, Some("Ubuntu")).as_deref(),
+            Some("distro.Ubuntu.used")
+        );
+        assert_eq!(
+            scan_ref("windows", &storage, crate::platform::Mode::Wsl)
+                .map(|r| r.0)
+                .as_deref(),
+            Some("sys.free")
+        );
     }
 
     #[test]

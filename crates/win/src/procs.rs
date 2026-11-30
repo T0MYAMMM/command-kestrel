@@ -176,7 +176,7 @@ impl ProcTracker {
 pub fn proc_json(p: &Proc) -> Value {
     json!({
         "pid": p.pid,
-        "name": p.name,
+        "name": app_name(&p.name),
         "ws": p.ws,
         "private_ws": p.private_ws,
         "private_bytes": p.private_bytes,
@@ -185,11 +185,21 @@ pub fn proc_json(p: &Proc) -> Value {
     })
 }
 
+/// Image name without its ".exe" (any case): "ONENOTE.EXE" → "ONENOTE", like "chrome".
+pub fn app_name(name: &str) -> &str {
+    let n = name.len();
+    if n > 4 && name.is_char_boundary(n - 4) && name[n - 4..].eq_ignore_ascii_case(".exe") {
+        &name[..n - 4]
+    } else {
+        name
+    }
+}
+
 /// Group processes by image name (like Task Manager's app groups).
 pub fn grouped(procs: &[Proc], limit: usize) -> Value {
     let mut groups: HashMap<String, (u32, u64, u64, f64)> = HashMap::new();
     for p in procs {
-        let name = p.name.trim_end_matches(".exe").to_string();
+        let name = app_name(&p.name).to_string();
         let e = groups.entry(name).or_insert((0, 0, 0, 0.0));
         e.0 += 1;
         e.1 += p.private_ws;

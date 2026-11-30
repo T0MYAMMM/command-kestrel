@@ -136,3 +136,24 @@ export function greeting(now = new Date()) {
 }
 
 export { levelLabel };
+
+/** Text of an event title with its numbers masked ("CPU area at 91 °C" → "CPU area at # °C"). */
+export const shape = (title) => String(title).replace(/[\d.,]+/g, "#");
+
+/**
+ * Fold notices (newest first) into one group per alert id. Older rows without
+ * an id take the id of a row with the same title shape; other kinds fold by
+ * title shape. Each group keeps its newest event, the count and the first time.
+ */
+export function foldNotices(events) {
+  const idOf = new Map();
+  for (const e of events) if (e.kind === "alert" && e.ref && !idOf.has(shape(e.title))) idOf.set(shape(e.title), e.ref);
+  const groups = new Map();
+  for (const e of events) {
+    const id = e.kind === "alert" ? e.ref || idOf.get(shape(e.title)) || shape(e.title) : shape(e.title);
+    const key = `${e.kind}|${id}`;
+    const g = groups.get(key);
+    if (g) { g.n++; g.first = Math.min(g.first, e.ts); } else groups.set(key, { key, id: e.kind === "alert" ? id : null, e, n: 1, first: e.ts });
+  }
+  return [...groups.values()];
+}

@@ -53,6 +53,13 @@ reads the page; it is a helper, not the judge: look at every screenshot too.
 | `pageOverflow`, `cardOverflow` | R5 | horizontal overflow of the page or a card |
 | `rawIds` | R3 | API and counter names, ACPI/registry names, GUIDs, paths (`C:\`, `\\server\`, `/mnt/`), `.sys`/`.vhdx` files, bare `.wslconfig`, `key=value`, alert ids, `vmmemWSL` (even in data tables), `x86_64`, lowercase mode ids ("wsl mode") |
 | `langLeaks` | R5 | words of the other language; glossary terms, Indonesian loanwords (target, total, status, data, file…) and text in double quotes (another program's own label) are allowed |
+| `heroGaps` | R1 | the top section: blank between panels stacked in one column, and blank bands above, inside or under a panel's content (a gauge floating in a stretched card) |
+| `wideTables` | R5 | a table wider than its card at 621 px and up (it scrolls sideways); on a phone only a wrapper with `data-keep` may scroll |
+| `duplicateAlerts` | | one alert shown in two rows of the notifications panel |
+| `copy` | R5 | "C::", doubled punctuation ("..", "C:."), "1 processes" / "1 seconds" |
+
+At 390 px `truncated` also lists text cut with only a `title` or hover tooltip
+behind it: those never open on touch, so wrap the text or give it an expand button.
 
 - **By hand:** open a tab of a test instance, paste the file into the browser
   console and read the returned object; `kestrelAudit()` runs it again after you

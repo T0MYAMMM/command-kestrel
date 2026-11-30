@@ -157,7 +157,7 @@ export function renderHero(scene, data, onPick, legend) {
     rows.push(`<li><button type="button" data-key="${esc(a.key)}"><span class="n ${lvl}" aria-hidden="true">${n}</span><span><b>${esc(a.title || a.label)}</b><span class="sr-only">, ${esc(levelLabel(lvl))}</span></span><span class="t2">${esc(a.sub || "")}</span></button></li>`);
   });
 
-  scene.classList.toggle("narrow", W < 680);
+  scene.classList.toggle("narrow", W < 620);
   scene.classList.toggle("legend-mode", narrowLegend);
   scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("hero.aria", { name: data.diskName || "" }))}">
       <defs><pattern id="freeDots" width="0.22" height="0.22" patternUnits="userSpaceOnUse"><circle cx="0.06" cy="0.06" r="0.035" fill="#eef1e9"/></pattern></defs>

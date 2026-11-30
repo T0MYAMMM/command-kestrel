@@ -25,6 +25,7 @@ desk:
 
 test:
 	cargo test -p kestrel -p kestrel-desk
+	node --test scripts/tests/*.test.mjs
 
 fmt:
 	cargo fmt --all

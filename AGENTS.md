@@ -12,7 +12,7 @@ daemon (`kestrel`), Windows metrics library (`kestrel-win`), Windows desktop wid
 | Build (daemon; in WSL also `kestrel.exe` + `kestrel-desk.exe`) | `make build` (or `./kestrel build`) |
 | Run the dashboard from the checkout | `./kestrel` → http://127.0.0.1:8765 |
 | Lint + clippy + JS syntax + tests | `make check` |
-| Tests only | `make test` |
+| Tests only (Rust + `node --test scripts/tests/*.test.mjs` for the UI helpers) | `make test` |
 | Format | `make fmt` |
 | Windows binaries only | `make windows` |
 | Clippy for another OS from Linux | `scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p kestrel -p kestrel-win -p kestrel-desk`, `scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel` |

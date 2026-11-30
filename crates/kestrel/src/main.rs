@@ -24,6 +24,7 @@ mod desk;
 mod events;
 mod helper;
 mod host;
+mod http;
 #[cfg(target_os = "linux")]
 mod linux;
 mod mcp;
@@ -147,13 +148,19 @@ fn build_ctx(cfg: Config, mode: Mode) -> Result<Arc<Ctx>, String> {
         ("disk_health", "disk health"),
         ("cleaner", "cleaner_script -Action Report"),
     ] {
-        if let Some((ts, data)) = db.get_scan(kind) {
+        if let Some((ts, mut data)) = db.get_scan(kind) {
+            if let Some(key) = analysis::scan_ref_key(kind, mode, st.distro_name.as_deref())
+                .filter(|_| kind == "windows" || kind == "unix")
+            {
+                collector::backfill_scan_ref(&db, &key, ts, &mut data);
+            }
             let m = Module {
                 ok: true,
                 reason: None,
                 ts,
                 data,
                 source: source.into(),
+                ok_once: false,
             };
             match kind {
                 "windows" => st.scan_windows = m,
@@ -221,7 +228,7 @@ fn serve(cfg: Config, mode: Mode) {
         "dashboard: http://127.0.0.1:{port} ({})",
         mode.id()
     ));
-    if let Err(e) = server::serve(ctx, 3) {
+    if let Err(e) = server::serve(ctx) {
         log(&e);
         std::process::exit(1);
     }

@@ -31,6 +31,11 @@ pub struct EventQuery {
     pub kind: Option<String>,
     pub offset: u32,
     pub limit: u32,
+    /// Only what the Command center's Recent activity shows: no system rows
+    /// and no "Resolved" alert rows (those stay in the Log).
+    pub activity: bool,
+    /// Only warning and critical rows (the notifications panel).
+    pub important: bool,
 }
 
 impl Default for EventQuery {
@@ -41,6 +46,8 @@ impl Default for EventQuery {
             kind: None,
             offset: 0,
             limit: 50,
+            activity: false,
+            important: false,
         }
     }
 }
@@ -261,17 +268,27 @@ impl Db {
         let from = q.from.map(|v| v as i64).unwrap_or(i64::MIN);
         let to = q.to.map(|v| v as i64).unwrap_or(i64::MAX);
         let kind = q.kind.as_deref().unwrap_or("");
+        // Fixed SQL fragments (no user input), chosen by two flags.
+        let mut scope = String::new();
+        if q.activity {
+            scope.push_str(
+                " AND kind <> 'system' AND NOT (kind = 'alert' AND level IN ('healthy', 'sehat'))",
+            );
+        }
+        if q.important {
+            scope.push_str(" AND level IN ('critical', 'watch', 'kritis', 'pantau')");
+        }
         self.with(|c| {
             let total: i64 = c.query_row(
-                "SELECT COUNT(*) FROM events WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3)",
+                &format!("SELECT COUNT(*) FROM events WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3){scope}"),
                 params![from, to, kind],
                 |r| r.get(0),
             )?;
-            let mut st = c.prepare_cached(
+            let mut st = c.prepare_cached(&format!(
                 "SELECT id, ts, level, kind, title, detail, msg_key, msg_args FROM events
-                 WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3)
-                 ORDER BY ts DESC, id DESC LIMIT ?4 OFFSET ?5",
-            )?;
+                 WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3){scope}
+                 ORDER BY ts DESC, id DESC LIMIT ?4 OFFSET ?5"
+            ))?;
             let rows = st.query_map(params![from, to, kind, q.limit, q.offset], |r| {
                 let key: Option<String> = r.get(6)?;
                 let args: Value = r
@@ -712,6 +729,7 @@ mod tests {
             kind: Some("alert".into()),
             offset: 0,
             limit: 100,
+            ..EventQuery::default()
         };
         let (rows, total) = db.events_page(&q).unwrap();
         assert_eq!(total, 10, "alerts among e0..e29");
@@ -723,6 +741,60 @@ mod tests {
         assert_eq!(total, 10);
         // The plain call keeps its old behaviour.
         assert_eq!(db.events(3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn recent_activity_leaves_system_and_resolved_rows_to_the_log() {
+        let db = Db::memory();
+        db.with(|c| {
+            for (i, (level, kind)) in [
+                ("info", "system"),
+                ("watch", "alert"),
+                ("healthy", "alert"),
+                ("healthy", "action"),
+                ("critical", "alert"),
+                ("info", "scan"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                c.execute(
+                    "INSERT INTO events(ts, level, kind, title) VALUES (?1, ?2, ?3, ?4)",
+                    params![1_000 + i as i64, level, kind, format!("e{i}")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let titles = |q: EventQuery| -> Vec<String> {
+            db.events_page(&q)
+                .unwrap()
+                .0
+                .iter()
+                .map(|r| r["title"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Recent activity: no system row, no resolved alert; a finished fix stays.
+        assert_eq!(
+            titles(EventQuery {
+                activity: true,
+                ..EventQuery::default()
+            }),
+            ["e5", "e4", "e3", "e1"]
+        );
+        // Notifications: warning and critical only.
+        assert_eq!(
+            titles(EventQuery {
+                important: true,
+                ..EventQuery::default()
+            }),
+            ["e4", "e1"]
+        );
+        assert_eq!(
+            db.events_page(&EventQuery::default()).unwrap().1,
+            6,
+            "the Log keeps every row"
+        );
     }
 
     #[test]

@@ -58,7 +58,7 @@ computed from the hex values.
 | watch (label "Warning" / "Perlu dicek") | `--warn #b07613` | `--warn-ink #8a5a06` | `#fbefd4` / `#efd8a3` | look soon | alerts, needs-admin, pending runs, a health bar below its aim | neutral facts |
 | info | `--info #2c7a80` | `--info-ink #24666b` | `#dcecec` / `#b9d8d8` | a **finding**: something you could do (space to free, unused swap) | findings, focus ring | stopped, cancelled, off |
 | healthy | `--ok #3e5c3a` | `--ok #3e5c3a` | `#e2eadc` / `#c3d3bb` | fine, done, resolved | resolved alerts, done runs, running distros | ordinary labels |
-| neutral | (`--ink-2`) | `--ink-2` | `--card-2` / `--line-strong` | a plain state | stopped, off, cancelled, reverted, in use | anything that needs attention |
+| neutral | (`--ink-2`) | `--ink-2` | `--card-2` / `--line-strong` | a plain state | stopped, off, cancelled, reverted, in use, system log rows ("Kestrel started") | anything that needs attention |
 
 Status is never colour alone: every pill has an icon and a label.
 
@@ -154,6 +154,13 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
 - **Buttons:** primary = dark (`.btn.dark`), secondary = outlined (`.btn`),
   danger = `--crit-ink` with white text. Labels say the action ("Review",
   "Scan", "Run", "Undo"). One primary per card.
+- **Fix count:** one number from the daemon (`fix_counts`: ready, by hand,
+  held, total = ready + by hand). The tab badge shows `total`, the Command
+  center says "6 ready · 1 by hand · about 75 GiB to free on C:" and its link
+  says how many of `total` it does not show ("2 more in Suggested fixes").
+- **Fix icons:** one per kind (disk file, auto-shrink, Docker, WSL settings,
+  hibernation, pagefile, package caches, deleting files); a size is said once
+  per row (on the meta line), never again in the summary.
 - **Fix row ("Suggested fixes"), one structure everywhere** (Command center,
   Suggested fixes tab, the WSL settings card): icon | title with its chips
   ("Frees the most", "Stops WSL", "Admin (UAC)" for every fix that needs admin
@@ -183,18 +190,32 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   `s-detail`), a button full width (`s-act`); empty cells are left out. Only
   the Processes table scrolls sideways on a phone, with Name, CPU and Memory in
   view (`data-keep="3"`). Top processes show App (process count under it) and
-  the one value the table is sorted by, plus "Other processes and the system".
-- **Tab strip:** when the seven tabs do not fit beside the brand and the
-  buttons they get a row of their own (the wordmark and the Search label are
-  hidden up to 1240 px); when they still do not fit (phones) the strip scrolls
-  with an edge fade and a chevron button on the side that has more tabs.
+  the one value the table is sorted by, plus a remainder row ("Rest of the
+  memory in use", "Rest of the Windows total") whose tooltip says it is the
+  total minus the listed apps (on Windows also turbo-boost scaling). Process
+  names drop ".exe" in any case. Under 620 px cut text wraps (a title never
+  opens on touch); a process command and a Log detail open on tap. The
+  Processes table never gets wider than its card at 621 px and up: the command
+  column takes the leftover width with an ellipsis.
+- **Tab strip:** at 1100 px and below the seven tabs get a row of their own
+  (a fixed breakpoint, never a measured width, so a new badge cannot make the
+  header jump); from 1101 to 1240 px the wordmark and the Search label are
+  hidden so the tabs fit beside the brand. The language, Search and bell
+  controls always sit at the right edge (`margin-left: auto`). When the tabs
+  still do not fit (phones) the strip scrolls with an edge fade and a chevron
+  button on the side that has more tabs.
+- **Counts:** English singular and plural forms (`t()` uses a `<key>.one`
+  text when the count is 1; `tr_n!` in Rust): "1 process", "1 second". A name
+  that ends in a colon ("C:") never ends a sentence or precedes another colon.
 - **Numbers and units** never split over two lines (no-break space in sizes,
   °C, durations); `text-wrap: pretty` keeps one-word last lines away.
 - **Chart:** title states the question with its range ("Free space on C:,
   24 hours"); a series needs two readings, so a chart with fewer shows the
   "Collecting data" state instead of a lone dot on the axis (the free-space
-  trend waits for 6 hours, like its projection); x-axis times are HH:MM in
-  every language; y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
+  trend waits for 6 hours, like its projection); the x axis is the selected
+  range ending now: its ends are labelled, not the first and last reading
+  (start with its date when that is not today, e.g. "29 Nov 23:40", the end
+  "now"); times are HH:MM in every language; y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
   steps, 20 °C steps); `role="img"` with the title and latest values as its
   name; column charts print each value when there are 10 columns or fewer.
   Y-axis labels sit in a gutter left of the plot (measured per chart), so no
@@ -214,9 +235,13 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   time; while the alert is still open and says something else, a "Now: …" line
   shows the live text. "● = new since you last looked" explains the dots; the
   baseline stays fixed while the panel is open. Each item is a button that
-  opens its tab; "Open the log" for the rest. Repeats of one alert fold into
-  one row: the latest text plus "×4 since 19:02".
-- **Health bars:** "Storage 17.1% free · aim for 20%+". They have their own
+  opens its tab; "Open the log" for the rest. **One row per alert id** across
+  the whole panel (older rows without an id take the id of a row with the
+  same title shape): the latest text and level plus "×4 since 19:02". The
+  daemon sends warning and critical rows as `notices`, so resolved and system
+  rows never push them out of view.
+- **Health bars:** the label on its own line, then "17.1% free · aim for
+  20%+", then the bar: the same shape for every bar in both languages. They have their own
   hero panel ("Health"); a card pill about the same number agrees with its bar
   (the Windows memory card says "Below the 25% aim", not "Healthy"). Level from the alert
   thresholds; a bar that is fine by its alert but below its aim is amber and
@@ -254,15 +279,32 @@ it against a target).
   "Do first" step, one "Needs attention" list of all alerts worst first, "Made
   by fixed rules … no AI"; centre: storage drawing; right: "Memory in use"
   gauge whose legend (a name … value list) matches its segments and whose
-  caption is the one place that says "N free of M (x%)"; the "Health" panel
-  goes under the gauge or under the briefing, whichever keeps the side columns
-  level. The gauge, its 0 / total scale and its caption are one block. From
+  caption is the one place that says "N free of M (x%)". The gauge fills only
+  what is in use: with WSL the segments are Windows, WSL in use and "Held by
+  WSL, unused"; without WSL only "In use" (total − available), and the file
+  cache is listed as "Cache (part of free)" with the free swatch, never drawn
+  as used; swap in use is a legend row when the machine has swap. "Free" is the
+  same number (available) on the gauge, the Health bar, the host card and the
+  Memory tab. The "Health" panel goes under the gauge or under the briefing,
+  whichever keeps the side columns level (from 980 to 1240 px: under the
+  briefing with the gauge on a full row below, when that leaves less blank).
+  Above 1240 px a third choice exists for a short briefing beside a tall gauge
+  (Linux, no alerts): Health as a wide row under the briefing and the drawing,
+  its bars side by side, the gauge spanning the right column. The page picks
+  whichever leaves the least blank in the side columns (the drawing stretches
+  to any height); the briefing is measured by its content, so the choice
+  does not flip on the next refresh. With no alerts, "Needs attention" is one
+  quiet line ("Everything is below its threshold."), not a second box under the
+  briefing's own "Nothing needs action today". The gauge, its 0 / total scale and its caption are one block. From
   1240 px down the gauge and Health sit under the drawing (gauge | legend side
   by side), under 980 px everything stacks with the briefing first) → Suggested fixes (wide, the top fix plus
   up to four more) beside a column of "Free space on C:, range" trend +
   Scheduled checks (tile = next run date; "Not run yet" / "next run in …"; the
   hourly roll-up is "Tidy history (automatic)" with no Run button; the tile
-  is a calendar date, month over day) → Recent activity. When the fixes are much shorter than that column, Recent activity
+  is a calendar date, month over day) → Recent activity (alerts, fixes and
+  scans; system rows such as "Kestrel started" and "Resolved" rows stay in the
+  Log, from the daemon's `activity` list; repeats of one alert fold into one
+  row with "×3 since 19:35", like the notifications). When the fixes are much shorter than that column, Recent activity
   moves under the fixes with as many rows as fit (3 to 8); otherwise it takes a
   full row. "What fills C:" is not repeated here: the drawing already shows it.
   Under 980px the briefing comes first.
@@ -273,7 +315,12 @@ it against a target).
   size Linux sees", "Auto-shrink") → free-space trend and daily change beside
   a column of Docker + system files & swap (Storage Cleaner only when
   configured; with fewer than two of those cards, each takes a full row) →
-  folder scans side by side (categories by key; largest folders as an indented
+  folder scans side by side (when the scanned volume moved by more than
+  5 GiB since the scan, the card says "Free space on C: shrank by 75 GiB since
+  this scan … Press Scan to measure again"; the daemon stores the figure at
+  scan time and sends `drift_bytes`; the Unix scan says in words why df counts
+  more: folders it cannot read, file-system overhead, deleted files held open;
+  categories by key; largest folders as an indented
   tree; caches indented under their total), their lists scrolling inside and
   growing to the taller card. A folder card with the row to itself splits into
   two columns (stats and caches | largest folders). The WSL disks table keeps
@@ -502,12 +549,21 @@ every screenshot is also looked at by eye.
   exact command in the Review dialog.
 - **R4 long lists and tables.** They scroll inside their card with a sticky
   header. A page's main table (Processes, Log) fills the viewport down to the
-  footer, at least 420 px (`.table-wrap.fill`, sized by `fitHeight`). Lists
+  footer, at least 420 px (`.table-wrap.fill`, sized by `fitHeight`), or
+  ends with its rows when there are fewer (a new install's Log). Under 1100 px
+  the Processes table leaves out the User column so it fits its card. Lists
   that can grow without limit are paged in the daemon (the Log: 50 per page).
 - **R5 clean text.** No words of the other language on a page (old log rows
   are translated when their wording is known); no cut-off text without a way to
   read it all (`title`, a tooltip or an expand button); no overlapping text,
   dots or labels (chart lines included); no number split from its unit; no
   tab strip cut off without a scroll cue; no horizontal page overflow and no card wider than its
-  column.
+  column; no table wider than its card (from 621 px; on a phone only the
+  Processes table scrolls); the frame keeps the same 24 px margin on every
+  side above 980 px.
+- **Startup:** a data source that has not answered once since the daemon
+  started is not reported as unavailable for 90 s, so a restart does not log
+  "unavailable" followed by "available again". Alerts with hysteresis (CPU
+  temperature: raised at the threshold, cleared 5 °C lower and only after
+  10 minutes) are covered by a test with oscillating readings.
 
