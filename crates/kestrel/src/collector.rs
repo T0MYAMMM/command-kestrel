@@ -384,24 +384,26 @@ pub fn spawn_job(ctx: &Arc<Ctx>, job: &str) -> bool {
             let res = run_job(&ctx, &job);
             let ms = t.elapsed().as_millis() as u64;
             match &res {
-                Ok(msg) => {
-                    ctx.db.mark_task(&job, "ok", ms, msg);
+                Ok(result) => {
+                    ctx.db
+                        .mark_task(&job, "ok", ms, &crate::events::job_result(result));
                     if job.starts_with("scan") || job == "cleaner_report" {
-                        ctx.db.event(
+                        ctx.db.event_msg(
                             "info",
                             "scan",
-                            &tr!("Done: {}", "Selesai: {}", job_label(&job)),
-                            msg,
+                            &crate::events::job_done(&job, ctx.mode, result.clone()),
                         );
                     }
                 }
                 Err(e) => {
                     ctx.db.mark_task(&job, "failed", ms, e);
-                    ctx.db.event(
+                    ctx.db.event_msg(
                         "watch",
                         "scan",
-                        &tr!("Failed: {}", "Gagal: {}", job_label(&job)),
-                        e,
+                        &crate::events::Msg::new(
+                            "job.failed",
+                            json!({"job": job, "mode": ctx.mode.id(), "error": e}),
+                        ),
                     );
                 }
             }
@@ -410,22 +412,13 @@ pub fn spawn_job(ctx: &Arc<Ctx>, job: &str) -> bool {
         .is_ok()
 }
 
-fn job_label(job: &str) -> String {
-    match job {
-        "scan_windows" => tr!("Windows folder scan", "scan folder Windows"),
-        "scan_unix" => tr!("folder scan", "scan folder"),
-        "disk_health" => tr!("SSD health check", "cek kesehatan SSD"),
-        "cleaner_report" => tr!("cleanup script report", "laporan skrip pembersih"),
-        "docker_df" => "docker system df".to_string(),
-        other => other.to_string(),
-    }
+/// What a scan found, as values for the log message (see `events::job_result`).
+fn files_in(files: &Value, ms: u64) -> Value {
+    json!({"files": files, "ms": ms})
 }
 
-fn files_in(files: &Value, ms: u64) -> String {
-    tr!("{} files in {} s", "{} file dalam {} dtk", files, ms / 1000)
-}
-
-fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
+/// Run one job; the result is the values its log message shows.
+fn run_job(ctx: &Ctx, job: &str) -> Result<Value, String> {
     match job {
         "scan_windows" => {
             let root = ctx.cfg.windows_scan_root();
@@ -468,7 +461,7 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
                 "smartctl -j -a"
             };
             set_module(ctx, "disk_health", Module::ok(v, src));
-            Ok("ok".into())
+            Ok(json!({}))
         }
         "cleaner_report" => {
             if ctx.cfg.paths.cleaner_script.is_empty() {
@@ -492,8 +485,7 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
             )?;
             let v = parse_cleaner_report(&cmd::decode(&out));
             ctx.db.put_scan("cleaner", &v)?;
-            let gib = crate::util::fmt_num(ju(&v, "/auto_bytes").unwrap_or(0) as f64 / GIB, 2);
-            let msg = tr!("auto rules ~{gib} GiB", "aturan otomatis ~{gib} GiB");
+            let msg = json!({"auto_bytes": ju(&v, "/auto_bytes").unwrap_or(0)});
             set_module(
                 ctx,
                 "cleaner",
@@ -507,7 +499,7 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
             match wsl::docker_df(&cli) {
                 Ok(v) => {
                     set_module(ctx, "docker_df", Module::ok(v, &src));
-                    Ok("ok".into())
+                    Ok(json!({}))
                 }
                 Err(e) => {
                     let prev = ctx
@@ -525,7 +517,7 @@ fn run_job(ctx: &Ctx, job: &str) -> Result<String, String> {
 }
 
 #[cfg(unix)]
-fn scan_unix_job(ctx: &Ctx) -> Result<String, String> {
+fn scan_unix_job(ctx: &Ctx) -> Result<Value, String> {
     let root = ctx.cfg.unix_scan_root();
     let v = crate::scan_unix::scan(&root);
     ctx.db.put_scan("unix", &v)?;
@@ -539,7 +531,7 @@ fn scan_unix_job(ctx: &Ctx) -> Result<String, String> {
 }
 
 #[cfg(not(unix))]
-fn scan_unix_job(_ctx: &Ctx) -> Result<String, String> {
+fn scan_unix_job(_ctx: &Ctx) -> Result<Value, String> {
     Err(tr!(
         "Unix folder scan is not available on Windows",
         "Pindai folder Unix tidak tersedia di Windows"
@@ -758,11 +750,10 @@ fn write_history(ctx: &Ctx) {
     }
     drop(st);
     if let Err(e) = ctx.db.insert_samples(now_ms(), &rows) {
-        ctx.db.event(
+        ctx.db.event_msg(
             "watch",
             "system",
-            &tr!("Could not write history", "Riwayat tidak bisa ditulis"),
-            &e,
+            &crate::events::Msg::new("history.write_failed", json!({"error": e})),
         );
     }
 }
@@ -823,26 +814,38 @@ fn sync_alerts(ctx: &Ctx) {
         .map(|a| (a.id.clone(), a.level.to_string()))
         .collect();
     if let Ok((new, gone)) = ctx.db.sync_alerts(&current) {
-        for id in new {
-            if let Some(a) = an.alerts.iter().find(|a| a.id == id) {
-                ctx.db.event(a.level, "alert", &a.title, &a.detail);
+        if !new.is_empty() {
+            // Store each new alert's text in both languages (rare: only on change).
+            let en = crate::i18n::with_lang("en", || current_analysis(ctx).0);
+            let id = crate::i18n::with_lang("id", || current_analysis(ctx).0);
+            let text = |an: &crate::analysis::Analysis, alert: &str| {
+                an.alerts
+                    .iter()
+                    .find(|a| a.id == alert)
+                    .map(|a| (a.title.clone(), a.detail.clone()))
+                    .unwrap_or_default()
+            };
+            for alert in new {
+                let Some(a) = an.alerts.iter().find(|a| a.id == alert) else {
+                    continue;
+                };
+                let (te, de) = text(&en, &alert);
+                let (ti, di) = text(&id, &alert);
+                ctx.db.event_msg(
+                    a.level,
+                    "alert",
+                    &crate::events::Msg::new(
+                        "alert.raised",
+                        json!({"id": alert, "title": {"en": te, "id": ti}, "detail": {"en": de, "id": di}}),
+                    ),
+                );
             }
         }
         for (id, level) in gone {
-            let was = match level.as_str() {
-                "critical" => tr!("Was critical.", "Sebelumnya kritis."),
-                "watch" => tr!("Was on watch.", "Sebelumnya dipantau."),
-                _ => tr!("Was info.", "Sebelumnya info."),
-            };
-            ctx.db.event(
+            ctx.db.event_msg(
                 "healthy",
                 "alert",
-                &tr!(
-                    "Resolved: {}",
-                    "Teratasi: {}",
-                    crate::analysis::resolved_subject(&id)
-                ),
-                &format!("{was} ({id})"),
+                &crate::events::Msg::new("alert.resolved", json!({"id": id, "was": level})),
             );
         }
     }

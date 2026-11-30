@@ -50,7 +50,7 @@ pub fn analyze(st: &State, cfg: &Config, ex: &Extras, mode: Mode) -> Analysis {
     let mut signals = 0usize;
     let alerts = alerts(st, cfg, ex, &storage, &memory, mode, &mut signals);
     let health = health(st, cfg, &storage, &memory);
-    let briefing = briefing(&storage, &memory, &alerts, signals);
+    let briefing = briefing(&storage, &memory, &alerts, signals, cfg, mode);
     Analysis {
         storage,
         memory,
@@ -282,7 +282,7 @@ fn storage_view(st: &State, mode: Mode) -> Value {
         let swap_sum: u64 = swap.iter().filter_map(|s| ju(s, "/bytes")).sum();
         if swap_sum > 0 {
             v.push(
-                json!({"key": "swap", "label": "swap.vhdx WSL", "bytes": swap_sum, "kind": "wsl"}),
+                json!({"key": "swap", "label": tr!("WSL swap file", "File swap WSL"), "bytes": swap_sum, "kind": "wsl"}),
             );
         }
         let sys_files = if mode.windows_host() {
@@ -292,7 +292,10 @@ fn storage_view(st: &State, mode: Mode) -> Value {
         };
         if sys_files > 0 {
             let label = if mode.windows_host() {
-                "pagefile/hiberfil/swapfile".to_string()
+                tr!(
+                    "Windows system files (paging, hibernate)",
+                    "File sistem Windows (paging, hibernasi)"
+                )
             } else {
                 tr!("swap / sleep image", "swap / image sleep")
             };
@@ -302,7 +305,9 @@ fn storage_view(st: &State, mode: Mode) -> Value {
             v.push(json!({"key": "recycle", "label": "Recycle Bin", "bytes": recycle, "kind": "system"}));
         }
         let known: u64 = v.iter().filter_map(|x| ju(x, "/bytes")).sum();
-        v.push(json!({"key": "windows", "label": tr!("{}, apps & user files", "{}, aplikasi & file pengguna", mode.host_label()), "bytes": c_used.saturating_sub(known), "kind": "windows"}));
+        let sys = c.as_ref().map(volume_name).unwrap_or_else(|| "C:".into());
+        // Everything not listed above: the OS, apps and user files.
+        v.push(json!({"key": "windows", "label": tr!("Everything else on {sys}", "Lainnya di {sys}"), "bytes": c_used.saturating_sub(known), "kind": "windows"}));
         v
     };
     json!({
@@ -344,6 +349,17 @@ fn storage_view(st: &State, mode: Mode) -> Value {
 /// current language (the scan itself runs in the helper and is stored).
 fn scan_windows_json(st: &State) -> Value {
     let mut v = st.scan_windows.json();
+    if let Some(cats) = v["data"]["categories"].as_array_mut() {
+        for c in cats {
+            let key = c["key"]
+                .as_str()
+                .map(String::from)
+                .or_else(|| c["name"].as_str().map(|n| scan_category_key(n).to_string()))
+                .unwrap_or_default();
+            c["key"] = json!(key);
+            c["label"] = json!(scan_category_label(&key));
+        }
+    }
     if let Some(d) = v["data"].as_object_mut() {
         d.insert(
             "note".into(),
@@ -354,6 +370,44 @@ fn scan_windows_json(st: &State) -> Value {
         );
     }
     v
+}
+
+/// Key of a folder-scan category; also maps names stored by older helpers
+/// (which wrote "Sistem (pagefile/hiberfil)" and "Lainnya").
+pub fn scan_category_key(name: &str) -> &'static str {
+    match name {
+        "Windows" | "windows" => "windows",
+        "Program Files" | "program_files" => "program_files",
+        "ProgramData" | "programdata" => "programdata",
+        "Users" | "users" => "users",
+        "AppData" | "appdata" => "appdata",
+        "Temp" | "temp" => "temp",
+        "WSL & Docker" | "wsl_docker" => "wsl_docker",
+        "Sistem (pagefile/hiberfil)" | "System (pagefile/hiberfil)" | "system_files" => {
+            "system_files"
+        }
+        "Recycle Bin" | "recycle_bin" => "recycle_bin",
+        _ => "other",
+    }
+}
+
+/// Label of a folder-scan category in the current language.
+pub fn scan_category_label(key: &str) -> String {
+    match key {
+        "windows" => tr!("Windows folder", "Folder Windows"),
+        "program_files" => "Program Files".into(),
+        "programdata" => "ProgramData".into(),
+        "users" => tr!("Users (excluding AppData)", "Users (tanpa AppData)"),
+        "appdata" => "AppData".into(),
+        "temp" => tr!("Temp files", "File sementara (Temp)"),
+        "wsl_docker" => tr!("WSL & Docker disk files", "File disk WSL & Docker"),
+        "system_files" => tr!(
+            "System files (pagefile/hiberfil)",
+            "File sistem (pagefile/hiberfil)"
+        ),
+        "recycle_bin" => "Recycle Bin".into(),
+        _ => tr!("Other", "Lainnya"),
+    }
 }
 
 fn memory_view(st: &State) -> Value {
@@ -511,8 +565,8 @@ fn alerts(
         let letter = volume_key(&v);
         let vname = volume_name(&v);
         let detail = tr!(
-            "{} free of {} ({}%).",
-            "Bebas {} dari {} ({}%).",
+            "{} free of {} ({}%). Storage shows what fills it.",
+            "Bebas {} dari {} ({}%). Penyimpanan menunjukkan isinya.",
             fmt_bytes(free as f64),
             fmt_bytes(total as f64),
             fmt_num(pct, 1)
@@ -597,8 +651,8 @@ fn alerts(
             *signals += 1;
             let gib = r as f64 / GIB;
             let detail = tr!(
-                "{} on host, {} really used. Compacting the VHDX returns the rest to C:.",
-                "{} di host, {} terpakai nyata. Memadatkan VHDX mengembalikannya ke C:.",
+                "Its disk file takes {} on {sys_name}, but only {} is real data. Shrinking the file gives the rest back.",
+                "File disknya memakan {} di {sys_name}, tetapi data nyatanya hanya {}. Memperkecil file mengembalikan sisanya.",
                 fmt_bytes(ju(&d, "/host_bytes").unwrap_or(0) as f64),
                 fmt_bytes(ju(&d, "/used_bytes").unwrap_or(0) as f64)
             );
@@ -609,8 +663,8 @@ fn alerts(
                     "watch",
                     "storage",
                     tr!(
-                        "{name}: {} can be reclaimed",
-                        "{name}: {} bisa dibebaskan",
+                        "{name} can give {} back to {sys_name}",
+                        "{name} bisa mengembalikan {} ke {sys_name}",
                         fmt_bytes(r as f64)
                     ),
                     detail,
@@ -623,8 +677,8 @@ fn alerts(
                     "info",
                     "storage",
                     tr!(
-                        "{name}: {} can be reclaimed",
-                        "{name}: {} bisa dibebaskan",
+                        "{name} can give {} back to {sys_name}",
+                        "{name} bisa mengembalikan {} ke {sys_name}",
                         fmt_bytes(r as f64)
                     ),
                     detail,
@@ -644,15 +698,15 @@ fn alerts(
                     "watch",
                     "storage",
                     tr!(
-                        "{name} thinks it still has {} free",
-                        "{name} mengira masih ada {} bebas",
-                        fmt_bytes(headroom as f64)
+                        "{name} sees {} free, but {sys_name} has only {}",
+                        "{name} melihat {} bebas, padahal {sys_name} tinggal {}",
+                        fmt_bytes(headroom as f64),
+                        fmt_bytes(free as f64)
                     ),
                     tr!(
-                        "Virtual limit {} exceeds the space left on C: ({}). When C: is full, writes in WSL can fail.",
-                        "Batas virtual {} melebihi sisa ruang C: ({}). Bila C: penuh, tulisan di WSL bisa gagal.",
-                        fmt_bytes(virt as f64),
-                        fmt_bytes(free as f64)
+                        "If {sys_name} fills up, saving files inside WSL fails. Keep at least {}% of {sys_name} free.",
+                        "Bila {sys_name} penuh, penyimpanan data di WSL gagal. Sisakan minimal {}% {sys_name} kosong.",
+                        fmt_num(cfg.targets.storage_free_pct, 0)
                     ),
                     "header VHDX vs GetDiskFreeSpaceExW",
                 );
@@ -668,8 +722,8 @@ fn alerts(
             "info",
             "storage",
             tr!(
-                "Old swap.vhdx {}",
-                "swap.vhdx lama {}",
+                "Old WSL swap files: {}",
+                "File swap WSL lama: {}",
                 fmt_bytes(stale as f64)
             ),
             tr!(
@@ -712,8 +766,8 @@ fn alerts(
         *signals += 1;
         let pct = avail as f64 / total as f64 * 100.0;
         let detail = tr!(
-            "{} available of {}.",
-            "Tersedia {} dari {}.",
+            "{} free of {}. Close apps you are not using; Memory lists the biggest.",
+            "Bebas {} dari {}. Tutup aplikasi yang tidak dipakai; Memori menampilkan yang terbesar.",
             fmt_bytes(avail as f64),
             fmt_bytes(total as f64)
         );
@@ -724,8 +778,8 @@ fn alerts(
                 "critical",
                 "memory",
                 tr!(
-                    "{host} memory down to {}%",
-                    "Memori {host} tinggal {}%",
+                    "{host} memory down to {}% free",
+                    "Memori {host} tinggal {}% bebas",
                     fmt_num(pct, 0)
                 ),
                 detail,
@@ -738,8 +792,8 @@ fn alerts(
                 "watch",
                 "memory",
                 tr!(
-                    "{host} memory down to {}%",
-                    "Memori {host} tinggal {}%",
+                    "{host} memory down to {}% free",
+                    "Memori {host} tinggal {}% bebas",
                     fmt_num(pct, 0)
                 ),
                 detail,
@@ -757,13 +811,13 @@ fn alerts(
                 "watch",
                 "memory",
                 tr!(
-                    "Commit at {}% of the limit",
-                    "Commit {}% dari batas",
+                    "Apps were promised {}% of the memory limit",
+                    "Aplikasi dijanjikan {}% dari batas memori",
                     fmt_num(pct, 0)
                 ),
                 tr!(
-                    "{} of {}.",
-                    "{} dari {}.",
+                    "{} of {} (RAM + pagefile). Problems start near the limit; close apps you are not using.",
+                    "{} dari {} (RAM + pagefile). Masalah muncul mendekati batas; tutup aplikasi yang tidak dipakai.",
                     fmt_bytes(cu as f64),
                     fmt_bytes(cl as f64)
                 ),
@@ -783,13 +837,13 @@ fn alerts(
                 "watch",
                 "memory",
                 tr!(
-                    "WSL holds {} that is only cache",
-                    "WSL menahan {} yang hanya cache",
+                    "WSL is holding {} of RAM it does not need",
+                    "WSL menahan {} RAM yang tidak dibutuhkan",
                     fmt_bytes(held as f64)
                 ),
                 tr!(
-                    "vmmemWSL is larger than real usage inside the VM; autoMemoryReclaim is not set in .wslconfig.",
-                    "vmmemWSL lebih besar dari pemakaian nyata di dalam VM; autoMemoryReclaim belum diatur di .wslconfig."
+                    "Windows can get it back: see 'Return idle WSL memory' in Suggested fixes.",
+                    "Windows bisa mendapatkannya kembali: lihat 'Kembalikan memori WSL yang menganggur' di Saran perbaikan."
                 ),
                 "vmmemWSL working set − /proc/meminfo used",
             );
@@ -812,8 +866,8 @@ fn alerts(
                         fmt_num(pct, 0)
                     ),
                     tr!(
-                        "{} of {}.",
-                        "{} dari {}.",
+                        "{} of {}. Linux is short on memory; Processes shows what uses it.",
+                        "{} dari {}. Linux kekurangan memori; Proses menunjukkan pemakainya.",
                         fmt_bytes(sused as f64),
                         fmt_bytes(stot as f64)
                     ),
@@ -997,11 +1051,10 @@ fn alerts(
                     "cpu-temp",
                     "watch",
                     "hardware",
-                    tr!("Temperature {c:.0} °C", "Suhu {c:.0} °C"),
+                    tr!("CPU area at {c:.0} °C", "Area CPU {c:.0} °C"),
                     tr!(
-                        "Thermal zone {}.",
-                        "Zona termal {}.",
-                        tz["zone"].as_str().unwrap_or("")
+                        "Hot. Laptops slow down around 95–100 °C; check that the vents are free.",
+                        "Panas. Laptop melambat sekitar 95–100 °C; pastikan lubang udara tidak tertutup."
                     ),
                     st.host_fast
                         .data
@@ -1070,7 +1123,7 @@ fn bar(
     value_label: String,
 ) -> Value {
     let score = value.map(|v| (v / target * 100.0).min(100.0));
-    let target_label = tr!("target ≥{}%", "target ≥{}%", fmt_num(target, 0));
+    let target_label = tr!("aim for {}%+", "target {}%+", fmt_num(target, 0));
     json!({"key": key, "label": label, "value": value, "value_label": value_label, "target": target, "target_label": target_label, "score": score, "level": level})
 }
 
@@ -1120,7 +1173,7 @@ fn health(st: &State, cfg: &Config, storage: &Value, memory: &Value) -> Vec<Valu
                 th.mem_available_pct_watch,
             ),
             m_pct
-                .map(|p| tr!("{}% available", "{}% tersedia", fmt_num(p, 1)))
+                .map(|p| tr!("{}% free", "{}% bebas", fmt_num(p, 1)))
                 .unwrap_or_else(na),
         ),
     ];
@@ -1220,14 +1273,87 @@ pub fn resolved_subject(id: &str) -> String {
     }
 }
 
-fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -> Value {
+/// The one thing to do first for an alert, in plain words.
+pub fn next_step(a: &Alert, storage: &Value, memory: &Value, cfg: &Config) -> String {
+    let sys = storage["system_volume_name"].as_str().unwrap_or("C:");
+    if let Some(name) = a.id.strip_prefix("reclaim-") {
+        let r = storage["distros"]
+            .as_array()
+            .and_then(|ds| ds.iter().find(|d| d["name"] == name))
+            .and_then(|d| ju(d, "/reclaimable_bytes"))
+            .unwrap_or(0);
+        return tr!(
+            "Do first: shrink {name}'s disk file (Suggested fixes). It gives about {} back to {sys} and stops WSL for 10–30 min.",
+            "Lakukan dulu: perkecil file disk {name} (Saran perbaikan). Sekitar {} kembali ke {sys}, dan WSL berhenti 10–30 menit.",
+            fmt_bytes(r as f64)
+        );
+    }
+    if a.id.starts_with("virtual-headroom-") {
+        return tr!(
+            "Do first: keep at least {}% of {sys} free; Storage shows what fills it.",
+            "Lakukan dulu: sisakan minimal {}% {sys} kosong; Penyimpanan menunjukkan isinya.",
+            fmt_num(cfg.targets.storage_free_pct, 0)
+        );
+    }
+    if a.id.starts_with("disk-free-") || a.id == "disk-full-soon" {
+        return tr!(
+            "Do first: free space on {sys}; Storage shows what fills it and Suggested fixes what can go.",
+            "Lakukan dulu: kosongkan ruang di {sys}; Penyimpanan menunjukkan isinya dan Saran perbaikan apa yang bisa dihapus."
+        );
+    }
+    match a.id.as_str() {
+        "mem-low" | "commit-high" => tr!(
+            "Do first: close apps you are not using; Memory lists the biggest.",
+            "Lakukan dulu: tutup aplikasi yang tidak dipakai; Memori menampilkan yang terbesar."
+        ),
+        "vm-cache" => tr!(
+            "Do first: return idle WSL memory to Windows (Suggested fixes). About {} comes back.",
+            "Lakukan dulu: kembalikan memori WSL yang menganggur ke Windows (Saran perbaikan). Sekitar {} kembali.",
+            fmt_bytes(ju(memory, "/derived/vm_cache_held").unwrap_or(0) as f64)
+        ),
+        "wsl-swap" => tr!(
+            "Do first: close heavy programs inside WSL; Processes lists them.",
+            "Lakukan dulu: tutup program berat di dalam WSL; Proses menampilkannya."
+        ),
+        "battery-low" => tr!("Do first: plug in the charger.", "Lakukan dulu: sambungkan pengisi daya."),
+        "battery-health" => tr!(
+            "The battery holds less charge than it used to; plan a replacement.",
+            "Baterai menyimpan daya lebih sedikit dari dulu; rencanakan penggantian."
+        ),
+        "ssd-critical" | "ssd-media" | "ssd-wear" => tr!(
+            "Do first: back up your files; the SSD reports a problem (Hardware).",
+            "Lakukan dulu: cadangkan file Anda; SSD melaporkan masalah (Perangkat keras)."
+        ),
+        "ssd-temp" | "cpu-temp" => tr!(
+            "Do first: let the machine cool down and keep the vents free.",
+            "Lakukan dulu: biarkan mesin mendingin dan jangan tutup lubang udaranya."
+        ),
+        "stale-swap" | "docker-reclaim" => tr!(
+            "When you have time: see Suggested fixes; it frees space with one review.",
+            "Bila sempat: lihat Saran perbaikan; ruang bisa dibebaskan dengan satu tinjauan."
+        ),
+        _ => tr!(
+            "One data source is unavailable; the Log says why.",
+            "Satu sumber data tidak tersedia; Catatan menjelaskan sebabnya."
+        ),
+    }
+}
+
+fn briefing(
+    storage: &Value,
+    memory: &Value,
+    alerts: &[Alert],
+    signals: usize,
+    cfg: &Config,
+    mode: Mode,
+) -> Value {
     let mut lines = Vec::new();
+    let sys = storage["system_volume_name"].as_str().unwrap_or("C:");
     if let (Some(free), Some(total)) = (ju(storage, "/c/free"), ju(storage, "/c/total")) {
         let pct = free as f64 / total as f64 * 100.0;
         let mut s = tr!(
-            "Disk {} has {} left ({}%).",
-            "Disk {} tersisa {} ({}%).",
-            storage["system_volume_name"].as_str().unwrap_or("C:"),
+            "Disk {sys} has {} free ({}%).",
+            "Disk {sys} masih bebas {} ({}%).",
             fmt_bytes(free as f64),
             fmt_num(pct, 1)
         );
@@ -1244,8 +1370,8 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
                 ju(&d, "/reclaimable_bytes"),
             ) {
                 s.push_str(&tr!(
-                    " WSL {} holds {} on the host but uses only {}; {} can be reclaimed.",
-                    " WSL {} menahan {} di host tetapi hanya memakai {}; {} bisa dibebaskan.",
+                    " {}'s disk file takes {} on {sys}, but only {} is real data; shrinking it can give about {} back.",
+                    " File disk {} memakan {} di {sys}, tetapi data nyatanya hanya {}; memperkecilnya bisa mengembalikan sekitar {}.",
                     d["name"].as_str().unwrap_or(""),
                     fmt_bytes(h as f64),
                     fmt_bytes(u as f64),
@@ -1255,6 +1381,7 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
         }
         lines.push(s);
     }
+    let host = mode.host_label();
     if let (Some(vm), Some(used)) = (
         ju(memory, "/derived/vm_claimed"),
         ju(memory, "/derived/wsl_real_used"),
@@ -1262,8 +1389,8 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
         let cache = vm.saturating_sub(used);
         let avail = ju(memory, "/host/available").unwrap_or(0);
         lines.push(tr!(
-            "WSL holds {} of Windows RAM, {} of it cache; Windows still has {} available.",
-            "WSL memegang {} RAM Windows, {} di antaranya cache; Windows masih punya {} tersedia.",
+            "WSL uses {} of RAM, {} of it cache it does not need. {host} has {} free.",
+            "WSL memakai {} RAM, {} di antaranya cache yang tidak dibutuhkan. {host} masih bebas {}.",
             fmt_bytes(vm as f64),
             fmt_bytes(cache as f64),
             fmt_bytes(avail as f64)
@@ -1272,29 +1399,49 @@ fn briefing(storage: &Value, memory: &Value, alerts: &[Alert], signals: usize) -
         (ju(memory, "/host/in_use"), ju(memory, "/host/total"))
     {
         lines.push(tr!(
-            "Memory in use {} of {}; {} available.",
-            "Memori terpakai {} dari {}; tersedia {}.",
+            "Memory: {} in use of {}; {} free.",
+            "Memori: terpakai {} dari {}; bebas {}.",
             fmt_bytes(used as f64),
             fmt_bytes(total as f64),
             fmt_bytes(ju(memory, "/host/available").unwrap_or(0) as f64)
         ));
     }
-    let k = alerts.iter().filter(|a| a.level == "critical").count();
-    let p = alerts.iter().filter(|a| a.level == "watch").count();
-    if k + p > 0 {
-        let top = alerts.first().map(|a| a.title.clone()).unwrap_or_default();
-        lines.push(tr!(
-            "{k} critical and {p} to watch; top item: {top}.",
-            "{k} kritis dan {p} perlu dipantau; yang utama: {top}."
-        ));
-    } else {
-        lines.push(tr!(
-            "Nothing critical today.",
-            "Tidak ada yang kritis hari ini."
-        ));
+    let urgent = alerts
+        .iter()
+        .find(|a| a.level == "critical" || a.level == "watch");
+    let next = match (urgent, alerts.first()) {
+        (Some(a), _) => Some((a, next_step(a, storage, memory, cfg))),
+        (None, Some(a)) => Some((
+            a,
+            tr!(
+                "Nothing urgent. When you have time: {}",
+                "Tidak ada yang mendesak. Bila sempat: {}",
+                lower_first(&next_step(a, storage, memory, cfg))
+            ),
+        )),
+        _ => None,
+    };
+    match &next {
+        Some((_, text)) => lines.push(text.clone()),
+        None => lines.push(tr!(
+            "Nothing needs action today.",
+            "Tidak ada yang perlu ditindak hari ini."
+        )),
     }
     let ts = now_ms();
-    json!({"lines": lines, "ts": ts, "time": local_hhmm(ts), "signals": signals})
+    json!({
+        "lines": lines, "ts": ts, "time": local_hhmm(ts), "signals": signals,
+        "next": next.map(|(a, text)| json!({"text": text, "alert": a.id, "module": a.module, "level": a.level})),
+    })
+}
+
+/// "Do first: x" → "do first: x" when it follows other words.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -1357,7 +1504,7 @@ mod tests {
         assert!(a.briefing["lines"][0]
             .as_str()
             .unwrap()
-            .contains("41,0 GiB bisa dibebaskan"));
+            .contains("mengembalikan sekitar 41,0 GiB"));
     }
 
     #[test]
@@ -1370,13 +1517,89 @@ mod tests {
             crate::platform::Mode::Wsl,
         );
         let first = a.briefing["lines"][0].as_str().unwrap();
-        assert!(first.starts_with("Disk C: has 4.0 GiB left"), "{first}");
-        assert!(first.contains("41.0 GiB can be reclaimed"), "{first}");
+        assert!(first.starts_with("Disk C: has 4.0 GiB free"), "{first}");
+        assert!(first.contains("give about 41.0 GiB back"), "{first}");
         assert!(a
             .alerts
             .iter()
             .any(|x| x.id == "disk-free-C" && x.title == "Disk C: is almost full"));
         assert_eq!(a.health[0]["value_label"], "0.8% free");
+    }
+
+    #[test]
+    fn briefing_says_what_to_do_first() {
+        crate::i18n::set("en");
+        let a = analyze(
+            &sample_state(),
+            &Config::default(),
+            &Extras::default(),
+            crate::platform::Mode::Wsl,
+        );
+        // The worst alert is the critical disk: the last line says what to do about it.
+        assert_eq!(a.alerts[0].id, "disk-free-C");
+        let last = a.briefing["lines"][2].as_str().unwrap();
+        assert!(last.starts_with("Do first: free space on C:"), "{last}");
+        assert_eq!(a.briefing["next"]["alert"], "disk-free-C");
+        assert_eq!(a.briefing["next"]["module"], "storage");
+        // Each alert has its own step; the reclaim one names the distro and the size.
+        let r = a.alerts.iter().find(|x| x.id == "reclaim-Ubuntu").unwrap();
+        let step = next_step(r, &a.storage, &a.memory, &Config::default());
+        assert!(
+            step.contains("shrink Ubuntu's disk file") && step.contains("41.0 GiB"),
+            "{step}"
+        );
+        crate::i18n::set("id");
+        let a = analyze(
+            &sample_state(),
+            &Config::default(),
+            &Extras::default(),
+            crate::platform::Mode::Wsl,
+        );
+        assert!(a.briefing["lines"][2]
+            .as_str()
+            .unwrap()
+            .starts_with("Lakukan dulu: kosongkan ruang di C:"));
+        crate::i18n::set("en");
+    }
+
+    #[test]
+    fn briefing_without_alerts() {
+        crate::i18n::set("en");
+        let a = analyze(
+            &State::default(),
+            &Config::default(),
+            &Extras::default(),
+            crate::platform::Mode::Linux,
+        );
+        assert_eq!(a.briefing["lines"][0], "Nothing needs action today.");
+        assert!(a.briefing["next"].is_null());
+    }
+
+    #[test]
+    fn scan_categories_are_keys_with_labels() {
+        assert_eq!(
+            scan_category_key("Sistem (pagefile/hiberfil)"),
+            "system_files"
+        );
+        assert_eq!(scan_category_key("Lainnya"), "other");
+        assert_eq!(scan_category_key("users"), "users");
+        let st = State {
+            scan_windows: crate::state::Module::ok(
+                json!({"categories": [{"name": "Lainnya", "bytes": 5}, {"key": "windows", "name": "Windows", "bytes": 9}]}),
+                "test",
+            ),
+            ..Default::default()
+        };
+        crate::i18n::set("en");
+        let v = scan_windows_json(&st);
+        assert_eq!(v["data"]["categories"][0]["key"], "other");
+        assert_eq!(v["data"]["categories"][0]["label"], "Other");
+        assert_eq!(v["data"]["categories"][1]["label"], "Windows folder");
+        crate::i18n::set("id");
+        let v = scan_windows_json(&st);
+        assert_eq!(v["data"]["categories"][0]["label"], "Lainnya");
+        assert_eq!(v["data"]["categories"][1]["label"], "Folder Windows");
+        crate::i18n::set("en");
     }
 
     #[test]

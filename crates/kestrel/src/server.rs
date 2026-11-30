@@ -237,7 +237,8 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "now": now_ms(),
         "version": env!("CARGO_PKG_VERSION"),
         "platform": ctx.mode.json(),
-        "settings": {"language": crate::i18n::lang(), "grace_seconds": ctx.cfg.actions.grace_seconds},
+        "settings": {"language": crate::i18n::lang(), "grace_seconds": ctx.cfg.actions.grace_seconds,
+            "cleaner_configured": !ctx.cfg.paths.cleaner_script.is_empty(), "storage_free_target": ctx.cfg.targets.storage_free_pct},
         "distro": st.distro_name,
         "collector": st.collector_self,
         "jobs": ctx.jobs(),
@@ -287,6 +288,9 @@ fn status_only(m: &crate::state::Module) -> Value {
 
 fn maintenance_json(ctx: &Ctx) -> Value {
     let jobs = ctx.jobs();
+    // Jobs that never ran start once the startup delay has passed.
+    let first_run = ctx.state.read().map(|s| s.started_ms).unwrap_or(0)
+        + ctx.cfg.schedule.startup_delay_min * 60_000;
     let mut rows: Vec<Value> = scheduled_tasks(ctx)
         .into_iter()
         .map(|(task, label, hours)| {
@@ -295,13 +299,14 @@ fn maintenance_json(ctx: &Ctx) -> Value {
                 "task": task, "label": label, "every_hours": hours,
                 "last_run": last.as_ref().map(|l| l.0), "status": last.as_ref().map(|l| l.1.clone()),
                 "duration_ms": last.as_ref().map(|l| l.2), "message": last.as_ref().map(|l| l.3.clone()),
-                "next_run": if hours == 0 { None } else { Some(last.as_ref().map(|l| l.0 + hours * 3_600_000).unwrap_or(0)) },
+                "next_run": if hours == 0 { None } else { Some(last.as_ref().map(|l| l.0 + hours * 3_600_000).unwrap_or(first_run)) },
                 "running": jobs.iter().any(|j| j == task),
             })
         })
         .collect();
     let roll = ctx.db.task("rollup");
-    rows.push(json!({"task": "rollup", "label": tr!("Roll up history per hour", "Ringkas riwayat per jam"), "every_hours": 1, "last_run": roll.as_ref().map(|l| l.0), "status": roll.as_ref().map(|l| l.1.clone()), "message": roll.as_ref().map(|l| l.3.clone()), "running": false}));
+    rows.push(json!({"task": "rollup", "label": tr!("Tidy history (automatic)", "Merapikan riwayat (otomatis)"), "every_hours": 1, "automatic": true,
+        "last_run": roll.as_ref().map(|l| l.0), "next_run": roll.as_ref().map(|l| l.0 + 3_600_000), "status": roll.as_ref().map(|l| l.1.clone()), "message": roll.as_ref().map(|l| l.3.clone()), "running": false}));
     json!(rows)
 }
 

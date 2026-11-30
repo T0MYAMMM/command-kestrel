@@ -129,10 +129,15 @@ export function sparkline(values, { w = 70, h = 20, color = "var(--s1)", max } =
  * tooltips; kind picks the axis ("pct", "bytes", "temp"); label is the chart's
  * accessible name (its question).
  */
-export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt } = {}) {
+/** Same "HH:MM" clock in every language (id-ID would print "18.52"). */
+const clock = (s) => s.replace(/\b(\d{1,2})\.(\d{2})\b/g, "$1:$2");
+
+export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt, emptyText } = {}) {
+  // A line needs two readings; a lone point would sit on the axis labels.
+  series = series.filter((s) => s.points.length >= 2);
   const all = series.flatMap((s) => s.points);
   if (!all.length) {
-    box.innerHTML = `<div class="empty-chart">${esc(t("chart.noHistory"))}</div>`;
+    box.innerHTML = `<div class="empty-chart">${esc(emptyText || t("chart.collecting"))}</div>`;
     return;
   }
   const W = Math.max(260, box.clientWidth || 600);
@@ -146,7 +151,7 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
   const Y = (v) => pad.t + (1 - (v - y0) / (y1 - y0 || 1)) * (H - pad.t - pad.b);
   const grid = sc.ticks.map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/>
     <text x="${pad.l}" y="${Y(v) - 4}" text-anchor="start">${esc(sc.label(v))}</text>`).join("");
-  const tf = timeFmt || ((ts) => new Date(ts).toLocaleString(locale(), (x1 - x0) > 2 * 86400e3 ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+  const tf = timeFmt || ((ts) => clock(new Date(ts).toLocaleString(locale(), (x1 - x0) > 2 * 86400e3 ? { day: "numeric", month: "short" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
   // Start, middle and end labels; drop repeats (a short history formats to the same minute).
   const xTicks = [];
   for (const ts of x1 - x0 < 60000 ? [x0] : [x0, (x0 + x1) / 2, x1]) {
@@ -183,7 +188,7 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
     const rb = svg.getBoundingClientRect();
     const mx = ((e.clientX - rb.left) / rb.width) * W;
     const at = x0 + ((mx - pad.l) / (W - pad.l - pad.r)) * (x1 - x0);
-    let html = `<div style="opacity:.75">${esc(new Date(at).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))}</div>`;
+    let html = `<div style="opacity:.75">${esc(clock(new Date(at).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })))}</div>`;
     let dotHtml = "";
     let px = mx;
     series.forEach((s, i) => {

@@ -78,9 +78,8 @@ export async function api(path, opts = {}) {
 }
 
 // ---------- tabs (ARIA tab pattern with roving tabindex) ----------
-function tabLabel(id, s = app.state) {
-  if (id === "battery") return s?.battery?.data?.present === false ? t("tab.hardware") : t("tab.battery");
-  return t(`tab.${id}`);
+function tabLabel(id) {
+  return t(id === "battery" ? "tab.hardware" : `tab.${id}`);
 }
 
 function renderTabs() {
@@ -94,7 +93,8 @@ function renderTabs() {
     counts.memory = [me.length, lvl(me)];
     counts.processes = [s.procs?.flagged?.length || 0, "watch"];
     counts.battery = [hw.length, lvl(hw)];
-    counts.actions = [s.recommendations.filter((r) => r.available).length, ""];
+    // Every card on the Suggested fixes tab that can be acted on (manual steps too).
+    counts.actions = [s.recommendations.filter((r) => r.available || r.manual).length, ""];
     const k = s.alerts_count || {};
     const crit = k.critical || 0, watch = k.watch || 0;
     counts.command = [crit + watch, crit ? "critical" : watch ? "watch" : ""];
@@ -103,8 +103,10 @@ function renderTabs() {
   const html = TABS.map((id) => {
     const [n, l] = counts[id] || [0, ""];
     const on = app.tab === id;
-    const badge = n ? `<span class="badge ${l}" aria-hidden="true">${n}</span><span class="sr-only">, ${n}${l ? ` ${esc(levelLabel(l))}` : ""}</span>` : "";
-    return `<button class="tab" role="tab" type="button" id="tab-${id}" aria-controls="view-${id}" data-tab="${id}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${esc(tabLabel(id))}${badge}</button>`;
+    // Say what the number counts: alerts, flagged processes or fixes.
+    const what = n ? t(id === "actions" ? "badge.fixes" : id === "processes" ? "badge.flagged" : "badge.alerts", { n }) : "";
+    const badge = n ? `<span class="badge ${l}" aria-hidden="true">${n}</span><span class="sr-only">, ${esc(what)}</span>` : "";
+    return `<button class="tab" role="tab" type="button" id="tab-${id}" aria-controls="view-${id}" data-tab="${id}" aria-selected="${on}" tabindex="${on ? 0 : -1}"${n ? ` title="${esc(what)}"` : ""}>${esc(tabLabel(id))}${badge}</button>`;
   }).join("");
   if (el._html === html) return;
   const hadFocus = el.contains(document.activeElement) ? document.activeElement.dataset.tab : null;
@@ -119,14 +121,13 @@ function revealActiveTab() {
 }
 
 function renderTitle() {
-  const tab = app.tab;
-  const noBattery = app.state?.battery?.data?.present === false;
-  const title = tab === "battery" ? (noBattery ? t("tab.hardware") : t("title.battery")) : t(`tab.${tab}`);
+  const title = tabLabel(app.tab);
   document.getElementById("page-title").textContent = title;
   document.title = `${title} · Command Kestrel`;
 }
 
 export function go(tab) {
+  tab = { hardware: "battery", fixes: "actions" }[tab] || tab;
   if (!TABS.includes(tab)) tab = "command";
   app.tab = tab;
   if (location.hash !== `#/${tab}`) history.replaceState(null, "", `#/${tab}`);
@@ -194,21 +195,21 @@ function blinkLive() {
 function renderFooter(s) {
   const c = s.collector || {};
   const h = c.helper_self;
-  const wsl = feat("wsl", s);
-  const helper = h
-    ? `<span class="sep" aria-hidden="true"></span>
-    <span ${attr(t("footer.helperSrc"), s.now)}>${esc(t("footer.helper", { host: hostName(s) }))}: ${t("footer.helperMem", { private: `<b>${esc(bytes(h.private))}</b>`, ws: esc(bytes(h.ws)) })}${c.helper?.running ? "" : ` (${esc(c.helper?.last_error || t("footer.helperDown"))})`}</span>`
-    : c.helper && !c.helper.in_process && !c.helper.running
-      ? `<span class="sep" aria-hidden="true"></span><span>${esc(t("footer.helper", { host: hostName(s) }))}: ${esc(c.helper.last_error || t("footer.helperDown"))}</span>`
-      : "";
-  const sampling = c.sampling === "active" || c.sampling === "saver" ? t(`sampling.${c.sampling}`) : t("common.na");
+  // Plain line first; the process details sit in the tooltip.
+  const mem = (c.rss || 0) + (h?.private || 0);
+  const every = c.sampling === "active" ? 3 : 30;
+  const tech = [
+    t("footer.techCollector", { rss: bytes(c.rss), cpu: c.cpu != null ? `${num(c.cpu, 2)}%` : na() }),
+    h ? t("footer.techHelper", { host: hostName(s), private: bytes(h.private), ws: bytes(h.ws) }) : "",
+    t("footer.up", { d: duration(c.uptime_s || 0) }),
+  ].filter(Boolean).join(" · ");
+  const helperDown = c.helper && !c.helper.in_process && !c.helper.running
+    ? `<span class="sep" aria-hidden="true"></span><span>${esc(t("footer.helper", { host: hostName(s) }))}: ${esc(c.helper.last_error || t("footer.helperDown"))}</span>` : "";
   const html = `
-    <span ${attr(t("footer.collectorSrc"), s.now)}>${esc(t(wsl ? "footer.collectorWsl" : "footer.collector"))}: <b>${bytes(c.rss)}</b> RSS · <b>${c.cpu != null ? `${num(c.cpu, 2)}%` : esc(na())}</b> CPU</span>
-    ${helper}
+    <span ${attr(tech, s.now)}>${t("footer.uses", { mem: `<b>${esc(bytes(mem))}</b>` })}</span>
     <span class="sep" aria-hidden="true"></span>
-    <span>${esc(t("footer.sampling", { mode: sampling }))}</span>
-    <span class="sep" aria-hidden="true"></span>
-    <span>${esc(t("footer.up", { d: duration(c.uptime_s || 0) }))}</span>
+    <span>${esc(t("footer.every", { n: every }))}</span>
+    ${helperDown}
     <span class="sep" aria-hidden="true"></span>
     <span>${esc(t("footer.local"))}</span>`;
   const el = document.getElementById("footer");
@@ -220,31 +221,42 @@ function attr(source, ts) {
 }
 
 // ---------- notifications: unread watch/critical only, each links to its tab ----------
+/** The live alert an event was raised for (by id; old rows by title). */
+function liveAlert(e, s) {
+  return s.alerts.find((x) => (e.ref ? x.id === e.ref : x.title === e.title));
+}
+
 function eventTab(e, s) {
   if (e.kind === "action") return "actions";
   if (e.kind === "scan") return "storage";
-  const a = s.alerts.find((x) => x.title === e.title);
+  const a = liveAlert(e, s);
   return a ? moduleTab(a.module) : "log";
 }
 
 function renderBell(s) {
-  const seen = store.get("seen", 0);
+  // While the panel is open, "new" is measured from when it was opened.
+  const seen = app.seenAtOpen ?? store.get("seen", 0);
   const important = s.events.filter((e) => ["critical", "watch"].includes(levelClass(e.level)));
   const unread = important.filter((e) => e.ts > seen);
   const dot = document.getElementById("bell-dot");
-  dot.hidden = unread.length === 0;
+  dot.hidden = unread.length === 0 || !document.getElementById("notif").hidden;
   dot.className = `dot ${unread.some((e) => levelClass(e.level) === "critical") ? "critical" : "watch"}`;
   const btn = document.getElementById("btn-bell");
   btn.setAttribute("aria-label", unread.length ? `${t("nav.notifications")} (${unread.length})` : t("nav.notifications"));
   const panel = document.getElementById("notif");
   if (panel.hidden) return;
   const items = important.slice(0, 12);
+  // Entries are past events: each shows when it happened and, while the alert
+  // is still open, what it says now.
   const html = `<div class="sub-head"><span>${esc(t("notif.title"))} <span class="muted small" style="font-weight:400">${esc(t("notif.sub"))}</span></span><a href="#/log" id="notif-all">${esc(t("notif.seeLog"))}</a></div>
+    ${items.some((e) => e.ts > seen) ? `<p class="muted small notif-key">${t("notif.newKey", { dot: '<i class="new-dot" aria-hidden="true"></i>' })}</p>` : ""}
     ${items.length ? `<ul class="notif-list">${items.map((e) => {
       const l = levelClass(e.level);
+      const live = e.kind === "alert" ? liveAlert(e, s) : null;
+      const now = live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${esc(t("notif.now", { title: live.title }))}</span>` : "";
       return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}" data-go="${eventTab(e, s)}"><span class="d ${l}" aria-hidden="true">${statusIcon(l)}</span>
-      <span style="flex:1;min-width:0"><b>${esc(e.title)}</b><span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block">${esc(e.detail || "")}</span></span>
-      <span class="muted small" style="white-space:nowrap">${ago(e.ts)}</span></button></li>`;
+      <span style="flex:1;min-width:0"><b>${esc(e.title)}</b>${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block">${esc(e.detail || "")}</span>${now}</span>
+      <span class="muted small" style="white-space:nowrap;text-align:right">${hhmm(e.ts)}<br>${ago(e.ts)}</span></button></li>`;
     }).join("")}</ul>` : `<p class="muted small" style="margin:0">${esc(t("notif.empty"))}</p>`}`;
   if (panel._html === html) return;
   panel._html = html;
@@ -261,11 +273,13 @@ function toggleBell(open) {
   btn.setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden && app.state) {
     panel._html = null;
+    app.seenAtOpen = store.get("seen", 0);
     renderBell(app.state);
     store.set("seen", Date.now());
     document.getElementById("bell-dot").hidden = true;
-  } else if (wasOpen && panel.contains(document.activeElement)) {
-    btn.focus();
+  } else if (wasOpen) {
+    app.seenAtOpen = null;
+    if (panel.contains(document.activeElement)) btn.focus();
   }
 }
 
@@ -275,6 +289,7 @@ function toggleBell(open) {
 function bindSourceTips() {
   const tip = document.getElementById("src-tip");
   let owner = null;
+  let pinned = false;
   const place = (el) => {
     const r = el.getBoundingClientRect();
     tip.classList.add("on");
@@ -282,43 +297,60 @@ function bindSourceTips() {
     tip.style.left = `${Math.min(window.innerWidth - w - 8, Math.max(8, r.left))}px`;
     tip.style.top = `${r.bottom + 8 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 8) : r.bottom + 8}px`;
   };
-  const line = (el) => {
-    const ts = Number(el.dataset.ts);
-    return `<span class="k">${esc(t("tip.source"))}</span> ${esc(el.dataset.src)}${ts ? ` <span class="k">· ${esc(t("tip.taken"))}</span> ${hhmmss(ts)} (${ago(ts)})` : ""}`;
-  };
+  // One number: when it was measured, then the API behind it as technical detail.
   const showSrc = (el) => {
+    if (pinned) return;
     owner = el;
-    tip.innerHTML = `<p>${line(el)}</p>`;
+    const ts = Number(el.dataset.ts);
+    const when = ts ? `<p>${esc(t("tip.measured", { time: hhmmss(ts), ago: ago(ts) }))}</p>` : "";
+    tip.innerHTML = `${el.dataset.note ? `<p>${esc(el.dataset.note)}</p>` : ""}${when}<p class="tech-line"><span class="k">${esc(t("tip.technical"))}:</span> ${esc(el.dataset.src)}</p>`;
     place(el);
   };
-  const showInfo = (btn) => {
+  // A card's (i): its plain note, then every source behind a "Technical" disclosure
+  // (open when reached by keyboard or click, since a hover cannot open it).
+  const showInfo = (btn, open) => {
     owner = btn;
     const card = btn.closest(".card, .panel, .hero-frame") || btn.parentElement;
     const seen = new Set();
-    const items = [...card.querySelectorAll("[data-src]")].filter((x) => x.dataset.src && !seen.has(x.dataset.src) && seen.add(x.dataset.src)).slice(0, 10);
+    const items = [...card.querySelectorAll("[data-src]")].filter((x) => x.dataset.src && !seen.has(x.dataset.src) && seen.add(x.dataset.src)).slice(0, 12);
     const note = btn.dataset.info ? `<p>${esc(btn.dataset.info)}</p>` : "";
-    const list = items.length ? `<p class="k" style="margin-top:${note ? 6 : 0}px">${esc(t("common.sources"))}</p><ul>${items.map((x) => `<li><b>${esc(x.textContent.trim().slice(0, 40))}</b> · ${esc(x.dataset.src)}</li>`).join("")}</ul>` : "";
+    const name = (x) => x.dataset.label || x.textContent.trim().replace(/\s+/g, " ");
+    const list = items.length ? `<details class="tech"${open ? " open" : ""}><summary>${esc(t("tip.technical"))}</summary><ul>${items.map((x) => `<li><b>${esc(name(x))}</b>: ${esc(x.dataset.src)}</li>`).join("")}</ul></details>` : "";
     tip.innerHTML = note + list;
     btn.classList.add("on");
     place(btn);
   };
   const hide = () => {
-    tip.classList.remove("on");
+    pinned = false;
+    tip.classList.remove("on", "pinned");
     owner?.classList.remove("on");
     owner = null;
   };
   document.addEventListener("mouseover", (e) => {
+    if (pinned || tip.contains(e.target)) return;
     const info = e.target.closest(".info-i");
-    if (info) return showInfo(info);
+    if (info) return showInfo(info, false);
     const el = e.target.closest("[data-src]");
     if (el && el.dataset.src) showSrc(el);
   });
-  document.addEventListener("mouseout", (e) => { if (e.target.closest("[data-src], .info-i")) hide(); });
-  document.addEventListener("focusin", (e) => { const b = e.target.closest(".info-i"); if (b) showInfo(b); });
-  document.addEventListener("focusout", (e) => { if (e.target.closest(".info-i")) hide(); });
-  document.addEventListener("click", (e) => { const b = e.target.closest(".info-i"); if (b) { if (owner === b && tip.classList.contains("on")) hide(); else showInfo(b); } });
+  document.addEventListener("mouseout", (e) => {
+    if (pinned || (e.relatedTarget && tip.contains(e.relatedTarget))) return;
+    if (e.target.closest("[data-src], .info-i") || (tip.contains(e.target) && !tip.contains(e.relatedTarget))) hide();
+  });
+  document.addEventListener("focusin", (e) => { const b = e.target.closest(".info-i"); if (b && !pinned) showInfo(b, true); });
+  document.addEventListener("focusout", (e) => { if (e.target.closest(".info-i") && !pinned) hide(); });
+  document.addEventListener("click", (e) => {
+    if (tip.contains(e.target)) return;
+    const b = e.target.closest(".info-i");
+    if (b) {
+      if (owner === b && pinned) return hide();
+      showInfo(b, true);
+      pinned = true;
+      tip.classList.add("pinned");
+    } else if (pinned) hide();
+  });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && tip.classList.contains("on")) hide(); });
-  window.addEventListener("scroll", hide, { passive: true });
+  window.addEventListener("scroll", () => { if (!pinned) hide(); }, { passive: true });
 }
 
 // ---------- toasts ----------
@@ -377,8 +409,11 @@ export async function review(id) {
   const winHost = hostName() === "Windows";
   let script = null;
   try { script = (await api(`/api/actions/script?id=${encodeURIComponent(id)}`)).script; } catch { /* preview optional */ }
+  // Manual steps are done by hand: no approval, countdown or UAC prompt here.
+  const manual = !!plan.manual;
   const flags = [
-    plan.needs_admin ? `<span class="pill watch">${icon.shield} ${esc(t(winHost ? "review.admin" : "review.adminGeneric"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.noAdmin"))}</span>`,
+    manual ? `<span class="pill neutral">${icon.neutral} ${esc(t("review.manual"))}</span>` : "",
+    plan.needs_admin ? `<span class="pill watch">${icon.shield} ${esc(t(winHost && !manual ? "review.admin" : "review.adminGeneric"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.noAdmin"))}</span>`,
     plan.needs_wsl_shutdown ? `<span class="pill critical">${icon.critical} ${esc(t("review.wslShutdown"))}</span>` : "",
     plan.reversible ? `<span class="pill healthy">${icon.undo} ${esc(t("review.reversible"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.irreversible"))}</span>`,
     `<span class="pill ${riskClass(plan.risk)}">${statusIcon(riskClass(plan.risk))} ${esc(riskLabel(plan.risk))}</span>`,
@@ -395,24 +430,25 @@ export async function review(id) {
       <dt>${esc(t("review.risk"))}</dt><dd>${esc(plan.risk_detail)}</dd>
       <dt>${esc(t("review.undo"))}</dt><dd>${esc(plan.undo)}</dd>
     </dl>
-    <h3 class="sub-head">${esc(t("review.command"))}</h3>
-    <pre class="code">${esc(plan.command)}</pre>
+    ${plan.warning ? `<div class="crit-box">${icon.critical}<div>${esc(plan.warning)}</div></div>` : ""}
+    <h3 class="sub-head">${esc(t(manual ? "review.steps" : "review.command"))}</h3>
+    <pre class="code${manual ? " steps" : ""}">${esc(plan.command)}</pre>
     ${script ? `<details style="margin-top:10px"><summary class="small">${esc(t(winHost ? "review.scriptPs" : "review.script"))}</summary><pre class="code" style="margin-top:8px">${esc(script)}</pre></details>` : ""}
     ${plan.needs_wsl_shutdown ? `<div class="crit-box">${icon.critical}<div><b>${esc(t("review.wslWarnTitle"))}</b>${esc(t("review.wslWarn"))}
       <label style="display:flex;gap:8px;margin-top:8px;align-items:center"><input type="checkbox" id="ack"> ${esc(t("review.ack"))}</label></div></div>` : ""}
-    ${plan.needs_admin ? `<div class="warn-box">${icon.shield}<div>${esc(t(winHost ? "review.uac" : "review.adminPrompt"))}</div></div>` : ""}
-    ${!plan.available ? `<div class="warn-box">${icon.info}<div>${esc(plan.unavailable_reason || t("review.unavailable"))}</div></div>` : ""}
+    ${plan.needs_admin && !manual ? `<div class="warn-box">${icon.shield}<div>${esc(t(winHost ? "review.uac" : "review.adminPrompt"))}</div></div>` : ""}
+    ${!plan.available ? `<div class="${manual ? "state" : "warn-box"}">${icon.info}<div>${esc(plan.unavailable_reason || t("review.unavailable"))}</div></div>` : ""}
     <div class="modal-foot">
-      <span class="muted small" style="flex:1 1 220px">${esc(t("review.grace", { n: grace }))}</span>
-      <button class="btn" type="button" data-close>${esc(t("review.cancel"))}</button>
-      <button class="btn dark" type="button" id="approve" ${!plan.available || plan.manual ? "disabled" : ""}>${icon.play} ${esc(t("review.approve"))}</button>
+      ${manual ? `<span style="flex:1 1 220px"></span>` : `<span class="muted small" style="flex:1 1 220px">${esc(t("review.grace", { n: grace }))}</span>`}
+      <button class="btn${manual ? " dark" : ""}" type="button" data-close>${esc(t("review.cancel"))}</button>
+      ${manual ? "" : `<button class="btn dark" type="button" id="approve" ${!plan.available ? "disabled" : ""}>${icon.play} ${esc(t("review.approve"))}</button>`}
     </div>`;
   document.getElementById("modal").dataset.trigger = id;
   openModal(html, (body, close) => {
     body.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", close));
     const btn = body.querySelector("#approve");
     const ack = body.querySelector("#ack");
-    if (ack) { btn.disabled = true; ack.addEventListener("change", () => (btn.disabled = !ack.checked || !plan.available || plan.manual)); }
+    if (ack && btn) { btn.disabled = true; ack.addEventListener("change", () => (btn.disabled = !ack.checked || !plan.available)); }
     btn?.addEventListener("click", async () => {
       btn.disabled = true;
       try {
@@ -432,7 +468,7 @@ function countdownToast(runId, title, secs) {
   // Screen readers hear the start time once; the visible count is aria-hidden.
   const msg = `${t("toast.startsIn", { title: esc(title), count: `<span class="count" aria-hidden="true">${left} s</span>` })}<span class="sr-only">${esc(t("toast.startsInSr", { n: secs }))}</span>`;
   const tt = toast(msg, {
-    actionLabel: t("btn.undo"),
+    actionLabel: t("btn.cancel"),
     ms: 0,
     onAction: async () => {
       clearInterval(timer);
@@ -440,7 +476,7 @@ function countdownToast(runId, title, secs) {
         await api(`/api/runs/${runId}/undo`, { method: "POST" });
         toast(esc(t("toast.cancelled")));
       } catch (e) {
-        toast(esc(t("toast.undoFailed", { error: e.message })));
+        toast(esc(t("toast.cancelFailed", { error: e.message })));
       }
       poll();
     },
@@ -459,12 +495,13 @@ function countdownToast(runId, title, secs) {
   }, 1000);
 }
 
-export async function undoRun(runId) {
+/** Cancel a waiting run, or undo a finished one (same endpoint, different words). */
+export async function undoRun(runId, cancel = false) {
   try {
     const r = await api(`/api/runs/${runId}/undo`, { method: "POST" });
-    toast(esc(t("toast.undo", { message: r.message })));
+    toast(esc(cancel ? t("toast.cancelled") : t("toast.undo", { message: r.message })));
   } catch (e) {
-    toast(esc(t("toast.undoFailed", { error: e.message })));
+    toast(esc(t(cancel ? "toast.cancelFailed" : "toast.undoFailed", { error: e.message })));
   }
   poll();
 }
@@ -484,7 +521,7 @@ function openPalette() {
   const s = app.state;
   const unix = unixScanLabel(s);
   const items = [
-    ...TABS.map((id) => ({ label: t("pal.open", { tab: tabLabel(id, s) }), hint: t("pal.hint.tab"), run: () => go(id) })),
+    ...TABS.map((id) => ({ label: t("pal.open", { tab: tabLabel(id) }), hint: t("pal.hint.tab"), run: () => go(id) })),
     ...(s?.alerts || []).map((a) => ({ label: a.title, hint: levelLabel(a.level), run: () => go(moduleTab(a.module)) })),
     ...(s?.recommendations || []).map((r) => ({ label: t("pal.review", { title: r.title }), hint: r.est_label, run: () => review(r.id) })),
     ...(feat("scan_windows", s) ? [{ label: t("pal.scanWin"), hint: t("pal.hint.scan"), run: () => startJob("scan_windows", t("job.scanWin")) }] : []),

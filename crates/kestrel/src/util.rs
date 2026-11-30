@@ -30,13 +30,27 @@ pub fn fmt_bytes(b: f64) -> String {
 }
 
 /// Format a number with the decimal separator of the current language.
+/// Thousands are grouped: "1,024.5" in English, "1.024,5" in Indonesian.
 pub fn fmt_num(v: f64, decimals: usize) -> String {
-    let s = format!("{v:.decimals$}");
-    if crate::i18n::is_id() {
-        s.replace('.', ",")
-    } else {
-        s
+    let s = format!("{:.decimals$}", v.abs());
+    let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
+    let id = crate::i18n::is_id();
+    let (group, point) = if id { ('.', ',') } else { (',', '.') };
+    let mut out = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(group);
+        }
+        out.push(c);
     }
+    if !frac.is_empty() {
+        out.push(point);
+        out.push_str(frac);
+    }
+    if v < 0.0 && out.chars().any(|c| c.is_ascii_digit() && c != '0') {
+        out.insert(0, '-');
+    }
+    out
 }
 
 /// Local wall-clock "HH:MM" for a unix-ms timestamp.
@@ -116,6 +130,19 @@ mod tests {
         assert_eq!(fmt_bytes(214.0 * GIB), "214 GiB");
         assert_eq!(fmt_bytes(512.0 * MIB), "512 MiB");
         assert_eq!(fmt_bytes(10.0), "10 B");
+        assert_eq!(fmt_bytes(1024.0 * GIB), "1,024 GiB");
+    }
+
+    #[test]
+    fn thousands_follow_language() {
+        crate::i18n::set("en");
+        assert_eq!(fmt_num(3032267.0, 0), "3,032,267");
+        assert_eq!(fmt_num(-1234.5, 1), "-1,234.5");
+        assert_eq!(fmt_num(-0.04, 1), "0.0");
+        crate::i18n::set("id");
+        assert_eq!(fmt_num(3032267.0, 0), "3.032.267");
+        assert_eq!(fmt_num(1234.5, 1), "1.234,5");
+        crate::i18n::set("en");
     }
 
     #[test]

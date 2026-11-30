@@ -21,6 +21,7 @@ mod config;
 mod ctx;
 mod db;
 mod desk;
+mod events;
 mod helper;
 mod host;
 #[cfg(target_os = "linux")]
@@ -199,11 +200,13 @@ fn serve(cfg: Config, mode: Mode) {
     {
         log("WSL_DISTRO_NAME is not set; this distro cannot be matched with the registry");
     }
-    ctx.db.event(
+    ctx.db.event_msg(
         "info",
         "system",
-        &tr!("Collector started", "Pengumpul dimulai"),
-        &format!("pid {} · {}", std::process::id(), mode.id()),
+        &events::Msg::new(
+            "collector.started",
+            serde_json::json!({"pid": std::process::id(), "mode": mode.id()}),
+        ),
     );
     collector::start(ctx.clone());
     let exec_ctx = ctx.clone();

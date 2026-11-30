@@ -17,7 +17,7 @@ change that departs from it.
   2. What is using my memory?
   3. Is there anything I should act on today?
 - Read-only by default. Every state change goes through Review, an explicit
-  "Approve & run" inside the dialog, a grace period with Undo, then the Log.
+  "Approve & run" inside the dialog, a grace period with Cancel, then the Log.
 
 ## 2. Design read and dials (owner-approved)
 
@@ -55,7 +55,7 @@ computed from the hex values.
 | Level | Mark (icon, bar, dot) | Text on tint | Tint / line | Meaning | Use for | Never for |
 |---|---|---|---|---|---|---|
 | critical | `--crit #c8553d` | `--crit-ink #a63e28` | `#f9e3dc` / `#eec2b5` | act now: data loss, disk full, battery about to die | alerts, failed runs, "stops WSL" | risk as decoration |
-| watch | `--warn #b07613` | `--warn-ink #8a5a06` | `#fbefd4` / `#efd8a3` | look soon | alerts, needs-admin, pending runs | neutral facts |
+| watch (label "Warning" / "Perlu dicek") | `--warn #b07613` | `--warn-ink #8a5a06` | `#fbefd4` / `#efd8a3` | look soon | alerts, needs-admin, pending runs, a health bar below its aim | neutral facts |
 | info | `--info #2c7a80` | `--info-ink #24666b` | `#dcecec` / `#b9d8d8` | a **finding**: something you could do (space to free, unused swap) | findings, focus ring | stopped, cancelled, off |
 | healthy | `--ok #3e5c3a` | `--ok #3e5c3a` | `#e2eadc` / `#c3d3bb` | fine, done, resolved | resolved alerts, done runs, running distros | ordinary labels |
 | neutral | (`--ink-2`) | `--ink-2` | `--card-2` / `--line-strong` | a plain state | stopped, off, cancelled, reverted, in use | anything that needs attention |
@@ -137,26 +137,43 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
 
 - **Card:** title (h2/h3) that is also the link to the tab with the details;
   optional (i) button; optional sub text on the right. No arrow buttons.
-- **(i) button:** a real `<button>`. Hover, focus or press shows a tooltip with
-  the card note plus every source used in that card (number, API, time).
-  Escape hides it. This is how the keyboard reaches sources; numbers are not
-  tab stops.
-- **Source tooltip:** hovering any number with a dotted underline shows its
-  source and the time it was taken.
+- **(i) button:** a real `<button>`. Hover, focus or press shows a tooltip that
+  leads with a plain sentence (the card note), then every source of the card
+  under a **"Technical" disclosure** (label of the number: API). The disclosure
+  is open when the tooltip was opened by keyboard or click (click pins the
+  tooltip so it can be expanded), closed on hover. Escape hides it. Text is
+  never cut. Numbers carry `data-label` when their text alone is not a name.
+- **Source tooltip:** hovering any number with a dotted underline shows when it
+  was measured, then "Technical: <API>". An optional `data-note` adds a plain
+  sentence first.
+- **Badges on tabs:** say what they count in `title` and screen-reader text
+  ("3 alerts to look at", "6 suggested fixes", "1 flagged process").
 - **Status pill:** icon + label, level class `critical|watch|info|healthy|neutral`.
   The pill's level must match its text: a pill that says "43% charged" takes the
   battery-charge level, not battery health.
 - **Buttons:** primary = dark (`.btn.dark`), secondary = outlined (`.btn`),
   danger = `--crit-ink` with white text. Labels say the action ("Review",
   "Scan", "Run", "Undo"). One primary per card.
-- **Approval card:** title, summary, facts (estimate, admin, WSL shutdown,
-  risk and undo), **one "Review" button**. "Approve & run" exists only in the
-  dialog. The "Frees the most" tag appears only when it is true (largest
-  `est_bytes` among two or more sized plans).
+- **Approval card ("Suggested fixes"):** plain title first, technical term in
+  brackets ("Shrink Ubuntu's disk file (compact VHDX)"); summary; the plan's
+  own `warning` (why the risk is high) on the card itself; facts as separate
+  fields (estimate, admin, WSL shutdown, "Risk: medium", "Can be undone: no");
+  every card says "can be undone" or "cannot be undone"; **one "Review"
+  button**. "Approve & run" exists only in the dialog. The "Frees the most"
+  tag appears only when it is true (largest `est_bytes` among two or more
+  sized plans).
+- **Manual plans** (`manual: true`, e.g. the pagefile): button "How to do it";
+  the dialog shows "Steps" instead of "Exact command" and has no Approve
+  button, countdown or UAC text, only Close.
+- **Cancel vs undo:** "Cancel" stops a run during the countdown (toast button,
+  pending rows); "Undo" reverts a finished run that kept a backup.
 - **Table:** always inside `.table-wrap` (horizontal scroller); long cells
   truncate with a `title`. Sortable headers are buttons with `aria-sort`.
 - **Chart:** title states the question with its range ("Free space on C:,
-  24 hours"); y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
+  24 hours"); a series needs two readings, so a chart with fewer shows the
+  "Collecting data" state instead of a lone dot on the axis (the free-space
+  trend waits for 6 hours, like its projection); x-axis times are HH:MM in
+  every language; y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
   steps, 20 °C steps); `role="img"` with the title and latest values as its
   name; column charts print each value when there are 10 columns or fewer.
   Process sparklines share one scale per column (CPU 0 to 100 %, RSS up to the
@@ -165,11 +182,24 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   Escape closes, focus returns to the button that opened it. Shows flags, the
   exact command, the full script, UAC warning, the "I understand" checkbox for
   `wsl --shutdown`, and the grace period from the daemon config.
-- **Undo toast:** dark, bottom centre. The countdown number is `aria-hidden`;
-  screen readers hear "Starts in 6 seconds. Press Undo to stop it." once.
-- **Notifications:** only watch and critical events; the dot is coral when an
-  unread critical exists, amber otherwise. Each item is a button that opens its
-  tab; "Open the log" for the rest.
+- **Countdown toast:** dark, bottom centre, one "Cancel" button. The countdown
+  number is `aria-hidden`; screen readers hear "Starts in 6 seconds. Press
+  Cancel to stop it." once.
+- **Notifications:** only warning and critical events; the dot is coral when an
+  unread critical exists, amber otherwise. Entries are past events with their
+  time; while the alert is still open and says something else, a "Now: …" line
+  shows the live text. "● = new since you last looked" explains the dots; the
+  baseline stays fixed while the panel is open. Each item is a button that
+  opens its tab; "Open the log" for the rest.
+- **Health bars:** "Storage 17.1% free · aim for 20%+". Level from the alert
+  thresholds; a bar that is fine by its alert but below its aim is amber and
+  says "below the 20% aim".
+- **Briefing:** storage line, memory line, then **one "Do first: …" step** for
+  the worst alert (from `briefing.next`), shown as a tinted link to the tab
+  where it is done. The (i) says it is made by fixed rules, no AI.
+- **Footer:** "Kestrel uses N RAM · updates every N s · local only, no
+  telemetry"; process details (RSS, CPU, helper) only in its tooltip.
+- **Expandable cells:** long log details are buttons that open to the full text.
 - **Command palette:** Ctrl+K; combobox input + listbox with
   `aria-activedescendant`, arrow keys and Enter.
 
@@ -193,24 +223,43 @@ Rule: **one focal point per tab**, and **a figure appears once per screen**
 (the rule-based briefing may restate it in words, and the health bars restate
 it against a target).
 
-- **Command center:** hero (left: "Today on this machine" briefing, one
-  "Needs attention" list of all alerts worst first, health bars, "Built by
-  rules … no LLM"; centre: storage drawing; right: "Memory in use" gauge) →
-  Actions awaiting approval (wide) + "Free space on C:, range" trend →
-  Recent activity + Scheduled checks.
-- **Storage:** "What fills C:" flow (disk → volume → consumers) is the focal
-  point → WSL disks table → free-space trend and daily change + Docker → folder
-  scans → Windows system files and Storage Cleaner.
+- **Command center:** hero (left: "Today on this machine" briefing with its
+  "Do first" step, one "Needs attention" list of all alerts worst first, health
+  bars, "Made by fixed rules … no AI"; centre: storage drawing; right: "Memory
+  in use" gauge whose legend matches its segments and whose caption is the one
+  place that says "N free of M (x%)") → Suggested fixes (wide) + "Free space
+  on C:, range" trend → Recent activity + Scheduled checks (tile = next run
+  date; "Not run yet" / "next run in …"; the hourly roll-up is "Tidy history
+  (automatic)" with no Run button). Under 980px the briefing comes first.
+- **Storage:** "What fills C:" is the focal point: physical-disk line, then the
+  system volume as **one stacked bar** with the same segments as the consumer
+  list under it, then "Other drives" (network and other volumes, never inside
+  the system volume) → WSL disks table ("Disk file on C:", "Real data", "Max
+  size Linux sees", "Auto-shrink") → free-space trend and daily change +
+  Docker → folder scans (categories by key; largest folders as an indented
+  tree; caches indented under their total) → system files & swap (Storage
+  Cleaner only when configured).
 - **Memory:** "Who is using memory" gauge + segment bar → memory history → host,
   WSL-inside and `.wslconfig` cards → CPU and CPU history → top processes.
-- **Processes:** one dense table with search, per-process / per-app toggle,
-  flagged filter; sortable columns; shared-scale sparklines.
-- **Battery & hardware:** battery card (health numeral, charge pill) → "Battery
-  over time" with two titled charts → disk health → temperature.
-- **Actions:** recommendations (each with one Review button) → action history.
+- **Memory:** plain labels with the technical term second ("Promised to apps
+  (commit)", "Linux file cache", "Room left under WSL's limit"); `.wslconfig`
+  shows the WSL default worked out for this machine; CPU temperature lives on
+  Hardware only.
+- **Processes:** a scope line ("Linux processes inside Ubuntu (WSL)…" or
+  "Processes on this machine"), one dense table with search, per-process /
+  per-app toggle, "Only flagged" toggle (pressed state, empty state that
+  explains flags); Name, CPU, Memory first; the Flags column only when
+  something is flagged; sortable columns; shared-scale sparklines. The distro
+  picker shows only with two or more running distros.
+- **Hardware** (tab id `battery`): battery card (health numeral, charge pill,
+  chemistry in words) → "Battery over time" with two titled charts → disk
+  health (each number with a one-line so-what, sizes in TiB) → temperature
+  ("CPU area", normal/warm/hot).
+- **Suggested fixes** (tab id `actions`): fixes (each with one Review or "How
+  to do it" button) → fix history (Cancel / Undo column).
 - **Log:** filter group + events table.
 - The time-range select shows only on tabs with history charts (Command
-  center, Storage, Memory, Battery).
+  center, Storage, Memory, Hardware).
 
 ## 9. States
 
@@ -224,13 +273,16 @@ Format: **cause + one action**.
 | Module failed | "{what} is not available." + the reason from the daemon | "{what} tidak tersedia." + alasan |
 | Not collected yet | "Waiting for the first reading of {what}." + "It shows up after the next collection round." | "Menunggu pembacaan pertama {what}." + "Muncul setelah putaran pengumpulan berikutnya." |
 | Docker off | "Docker Desktop is off. Start it to see image and volume use." | "Docker Desktop mati. Nyalakan untuk melihat pemakaian image dan volume." |
-| Docker on, df not run | "Not checked yet. Press df to check now." | "Belum dicek. Tekan df untuk mengecek sekarang." |
+| Docker on, not checked | "Not checked yet. Press Check Docker usage." | "Belum dicek. Tekan Cek pemakaian Docker." |
 | Folder scan never ran | "A folder scan is expensive, so it only runs on request or once a day. Press Scan to start." | "Pemindaian folder itu berat, … Tekan Pindai untuk mulai." |
 | Empty log filter | "No events match this filter." | "Tidak ada kejadian untuk filter ini." |
 | Nothing to act on | "Nothing needs action" + "Everything is below its threshold." | "Tidak ada yang perlu ditindak" + "Semua sinyal di bawah ambang." |
 | Needs admin | "Needs admin rights." (disk health) / UAC note in Review | "Butuh hak admin." |
 | Unsupported | "Not supported by this device" | "Tidak didukung oleh perangkat ini" |
-| Chart without history | "No history for this range yet. Data is collected every 30 seconds." | "Belum ada riwayat untuk rentang ini. Data terkumpul tiap 30 detik." |
+| Chart without two readings | "Collecting data. The chart appears after a few readings." | "Mengumpulkan data. Grafik muncul setelah beberapa pembacaan." |
+| Free-space trend under 6 h | "Collecting data. The trend and 'full in N days' appear after 6 hours." | "Mengumpulkan data. Tren dan 'penuh dalam N hari' muncul setelah 6 jam." |
+| Nothing flagged | "Nothing flagged." + what flags mean | "Tidak ada yang ditandai." + arti tanda |
+| Manual step | "You do this yourself in Windows settings; Kestrel does not change the pagefile." | "Langkah ini Anda lakukan sendiri di pengaturan Windows; Kestrel tidak mengubah pagefile." |
 
 ## 10. Language and glossary
 
@@ -243,8 +295,17 @@ Format: **cause + one action**.
 - Missing value: "n/a" / "t/a" (muted), **never an em dash**. No em dash in any UI text.
 - Numbers and dates follow the language locale (en-GB, id-ID); sizes in binary
   units (GiB, MiB).
-- Text written by the daemon (alerts, briefing, plans, events) comes translated
-  from `tr!("en", "id")`; events keep the language they were written in.
+- Text written by the daemon (alerts, briefing, plans) comes translated from
+  `tr!("en", "id")`. **Events are stored as a message key plus values**
+  (`events.rs`) and rendered in the current language when read; titles that
+  are already text (alerts, plans) are stored in both languages. Rows from
+  before keys existed keep their stored text.
+- Texts that name the platform (system volume, distro, host OS) take the name
+  from data (`system_volume_name`, `distro`, `platform`), never a literal
+  "C:", "Ubuntu" or "Windows"; check every change with
+  `KESTREL_PLATFORM=linux` too.
+- Plain words first, technical term second, in brackets: "Shrink Ubuntu's disk
+  file (compact VHDX)", "Promised to apps (commit)".
 
 ### Locked glossary
 
@@ -254,22 +315,33 @@ Format: **cause + one action**.
 | Storage | Penyimpanan |
 | Memory | Memori |
 | Processes | Proses |
-| Battery / Battery & hardware | Baterai / Baterai & perangkat keras |
-| Hardware | Perangkat keras |
-| Actions | Tindakan |
+| Hardware (tab; was Battery) | Perangkat keras |
+| Battery | Baterai |
+| Suggested fixes (tab, card, everything that was "actions") | Saran perbaikan |
+| Fix (event kind, history) | Perbaikan |
 | Log | Catatan |
 | Review | Tinjau |
 | Approve & run | Setujui & jalankan |
-| Undo | Batalkan |
-| Cancel (close the dialog without running) | Tutup |
+| Undo (revert a finished run) | Kembalikan |
+| Can / cannot be undone | Bisa / tidak bisa dikembalikan |
+| Cancel (stop a run during the countdown) | Batalkan |
+| Close (close the dialog without running) | Tutup |
 | Scan | Pindai |
 | Search | Cari |
 | Alert | Peringatan |
-| Critical / Watch / Info / Healthy / Neutral | Kritis / Pantau / Info / Sehat / Netral |
+| Critical / Warning (id `watch`) / Info / Healthy / Neutral | Kritis / Perlu dicek / Info / Sehat / Netral |
 | Space you can free / can be freed | Ruang yang bisa dibebaskan / bisa dibebaskan |
 | Compact (a VHDX) | Padatkan / pemadatan |
 | Free / Available / In use | Bebas / Tersedia / Terpakai |
-| Real use | Pemakaian nyata |
+| Real use / real data | Pemakaian nyata / data nyata |
+| Disk file (a VHDX) | File disk |
+| Shrink (a disk file) | Perkecil |
+| Promised to apps (commit) | Dijanjikan ke aplikasi (commit) |
+| Linux file cache (buff/cache) | Cache file Linux |
+| RAM only this app uses (private working set) | RAM khusus aplikasi |
+| Auto-shrink (sparse VHD) | Mengecil otomatis |
+| Do first | Lakukan dulu |
+| Technical (tooltip disclosure) | Teknis |
 | Today on this machine | Ringkasan hari ini |
 | Scheduled checks | Pemeriksaan terjadwal |
 | Live | Terkini |

@@ -36,6 +36,7 @@ Test instance that does not touch the real one:
   - `collector.rs` sampling loops and scheduled jobs; `procs.rs` process table (`/proc` or sysinfo)
   - `analysis.rs` storage map, memory split, alerts, health, briefing; `actions.rs` approval flow
   - `server.rs` HTTP API + embedded UI (`build.rs` embeds `web/`); `mcp.rs`; `db.rs` SQLite + migrations
+  - `events.rs` activity-log messages: stored as key + values, rendered in the current language when read
   - `i18n.rs` language switch and the `tr!("en", "id")` macro; `autostart.rs`; `config.rs`
 - `crates/win/` Windows metrics (PDH, NtQuerySystemInformation, registry, IOCTL battery/NVMe, folder scan, UAC launch); `Session::call` in-process, `run_stdio` for helper mode.
 - `crates/desk/` `kestrel-desk.exe`: GDI panel owned by Progman, polls `GET /api/desk`, watchdog for WSL mode.
@@ -46,13 +47,15 @@ Test instance that does not touch the real one:
 ## Rules
 
 - Read-only by default. Every state-changing action goes through
-  `actions.rs::catalog` → Review → `approve` (grace period with Undo) → executor.
+  `actions.rs::catalog` → Review → `approve` (grace period with Cancel) → executor.
   Never add an endpoint or MCP tool that runs an action without a human click.
 - Bind to 127.0.0.1 only; keep the Host/Origin checks and the `X-Kestrel: 1` POST header.
 - Each number exposed to the UI carries its source and a timestamp.
 - A failing source sets its module to unavailable with a reason; never panic the loop.
 - Keep the collector light: no new periodic process spawns in fast loops.
 - User-facing text in both English and Indonesian (`tr!` in Rust, `web/js/i18n.js`).
+- New log events go through `db.event_msg` with a key from `events::render`; platform names
+  (system volume, distro, host) come from data, never literals (check with `KESTREL_PLATFORM=linux`).
 - API ids stay English: levels `critical|watch|info|healthy`, risks `low|medium|high`.
 - Don't use `npx`; use `make` targets.
 - Commits: Conventional Commits, no AI attribution.

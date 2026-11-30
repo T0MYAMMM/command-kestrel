@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::events::Msg;
 use crate::util::now_ms;
 
 const HOUR_MS: u64 = 3_600_000;
@@ -181,23 +182,39 @@ impl Db {
         })
     }
 
-    /// Append to the activity log.
-    pub fn event(&self, level: &str, kind: &str, title: &str, detail: &str) {
+    /// Append to the activity log: the message key and values, plus its text
+    /// in the current language (for readers that do not know the key).
+    pub fn event_msg(&self, level: &str, kind: &str, msg: &Msg) {
+        let (title, detail) = crate::events::render(msg.key, &msg.args)
+            .unwrap_or_else(|| (msg.key.into(), String::new()));
         let _ = self.with(|c| {
             c.execute(
-                "INSERT INTO events(ts, level, kind, title, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![now_ms() as i64, level, kind, title, detail],
+                "INSERT INTO events(ts, level, kind, title, detail, msg_key, msg_args) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![now_ms() as i64, level, kind, title, detail, msg.key, msg.args.to_string()],
             )
         });
     }
 
-    /// Most recent events first.
+    /// Most recent events first. Keyed rows are rendered in the current
+    /// language; older rows keep the text they were stored with.
     pub fn events(&self, limit: u32) -> Result<Vec<Value>, String> {
         self.with(|c| {
-            let mut st = c.prepare_cached("SELECT id, ts, level, kind, title, detail FROM events ORDER BY ts DESC, id DESC LIMIT ?1")?;
+            let mut st = c.prepare_cached("SELECT id, ts, level, kind, title, detail, msg_key, msg_args FROM events ORDER BY ts DESC, id DESC LIMIT ?1")?;
             let rows = st.query_map(params![limit], |r| {
+                let key: Option<String> = r.get(6)?;
+                let args: Value = r
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|a| serde_json::from_str(&a).ok())
+                    .unwrap_or(Value::Null);
+                let mut title: String = r.get(4)?;
+                let mut detail: Option<String> = r.get(5)?;
+                if let Some((t, d)) = key.as_deref().and_then(|k| crate::events::render(k, &args)) {
+                    title = t;
+                    detail = Some(d);
+                }
                 Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "level": r.get::<_, String>(2)?,
-                    "kind": r.get::<_, String>(3)?, "title": r.get::<_, String>(4)?, "detail": r.get::<_, Option<String>>(5)?}))
+                    "kind": r.get::<_, String>(3)?, "title": title, "detail": detail,
+                    "key": key, "ref": args.get("id").cloned().unwrap_or(Value::Null)}))
             })?;
             rows.collect()
         })
@@ -401,6 +418,16 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if v < 2 {
+        // 0.2 → 0.3: events keep a message key and values, translated when read.
+        c.execute_batch(
+            "BEGIN;
+             ALTER TABLE events ADD COLUMN msg_key TEXT;
+             ALTER TABLE events ADD COLUMN msg_args TEXT;
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -454,6 +481,58 @@ mod tests {
         let (new, gone) = db.sync_alerts(&[]).unwrap();
         assert!(new.is_empty());
         assert_eq!(gone.len(), 1);
+    }
+
+    #[test]
+    fn keyed_events_follow_the_language_and_old_rows_stay() {
+        let db = Db::memory();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO events(ts, level, kind, title, detail) VALUES (1, 'info', 'scan', 'Done: folder scan', '12 files in 1 s')",
+                [],
+            )
+        })
+        .unwrap();
+        crate::i18n::set("en");
+        db.event_msg(
+            "info",
+            "scan",
+            &crate::events::job_done(
+                "scan_windows",
+                crate::platform::Mode::Wsl,
+                json!({"files": 1200, "ms": 2000}),
+            ),
+        );
+        let e = db.events(10).unwrap();
+        assert_eq!(e[0]["title"], "Done: Windows folder scan");
+        assert_eq!(e[0]["key"], "job.done");
+        assert_eq!(e[1]["title"], "Done: folder scan");
+        crate::i18n::set("id");
+        let e = db.events(10).unwrap();
+        assert_eq!(e[0]["title"], "Selesai: pemindaian folder Windows");
+        assert_eq!(e[0]["detail"], "1.200 file dalam 2 dtk");
+        assert_eq!(
+            e[1]["title"], "Done: folder scan",
+            "old rows keep their text"
+        );
+        crate::i18n::set("en");
+    }
+
+    #[test]
+    fn migration_adds_event_columns_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT);
+            CREATE TABLE samples(ts INTEGER, key TEXT, value REAL); CREATE TABLE hourly(ts INTEGER, key TEXT, avg REAL, min REAL, max REAL, n INTEGER, PRIMARY KEY(key, ts));
+            CREATE TABLE alerts_seen(id TEXT PRIMARY KEY, level TEXT, first_ts INTEGER, last_ts INTEGER); CREATE TABLE scans(kind TEXT PRIMARY KEY, ts INTEGER, data TEXT);
+            INSERT INTO events(ts, level, kind, title) VALUES (1, 'pantau', 'alert', 'old');").unwrap();
+        let db = Db::init(conn).unwrap();
+        let e = db.events(5).unwrap();
+        assert_eq!(e[0]["title"], "old");
+        assert_eq!(e[0]["level"], "watch");
+        let v: i64 = db
+            .with(|c| c.query_row("PRAGMA user_version", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(v, 2);
     }
 
     #[test]

@@ -15,17 +15,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 use crate::storage::compressed_size;
 use crate::util::{from_wide, hilo, wide};
 
-const CATEGORIES: [&str; 10] = [
-    "Windows",
-    "Program Files",
-    "ProgramData",
-    "Users",
-    "AppData",
-    "Temp",
-    "WSL & Docker",
-    "Sistem (pagefile/hiberfil)",
-    "Recycle Bin",
-    "Lainnya",
+/// Category keys (stable API ids) and English names; the daemon translates
+/// the keys for the dashboard.
+const CATEGORIES: [(&str, &str); 10] = [
+    ("windows", "Windows"),
+    ("program_files", "Program Files"),
+    ("programdata", "ProgramData"),
+    ("users", "Users"),
+    ("appdata", "AppData"),
+    ("temp", "Temp"),
+    ("wsl_docker", "WSL & Docker"),
+    ("system_files", "System (pagefile/hiberfil)"),
+    ("recycle_bin", "Recycle Bin"),
+    ("other", "Other"),
 ];
 const MAX_FOLDER_DEPTH: usize = 5;
 
@@ -65,7 +67,7 @@ pub fn scan_drive(root: &str, temp: &str) -> Value {
     json!({
         "root": format!("{root}\\"),
         "categories": CATEGORIES.iter().zip(w.by_category.iter())
-            .map(|(n, b)| json!({"name": n, "bytes": b})).collect::<Vec<_>>(),
+            .map(|((k, n), b)| json!({"key": k, "name": n, "bytes": b})).collect::<Vec<_>>(),
         "top_folders": top_folders,
         "big_files": w.big_files.iter().take(25).map(|(b, p)| json!({"path": p, "bytes": b})).collect::<Vec<_>>(),
         "files": w.files,

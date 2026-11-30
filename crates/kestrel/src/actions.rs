@@ -15,6 +15,7 @@ use crate::analysis::{Analysis, Extras};
 use crate::cmd;
 use crate::config::Config;
 use crate::ctx::Ctx;
+use crate::events::Msg;
 use crate::platform::Mode;
 use crate::state::State;
 use crate::util::{fmt_bytes, js, ju, now_ms, win_to_wsl, GIB};
@@ -66,6 +67,8 @@ pub struct Plan {
     pub needs_wsl_shutdown: bool,
     pub available: bool,
     pub unavailable_reason: Option<String>,
+    /// Short warning shown on the card itself (e.g. why the risk is high).
+    pub warning: Option<String>,
     pub manual: bool,
 }
 
@@ -85,13 +88,13 @@ const CACHE_TOOLS: [(&str, &str, &str); 7] = [
     ("brew", "Homebrew", "brew cleanup -s"),
 ];
 
-/// Estimate label for space returned to C:, e.g. "+4.0 GiB on C: (estimate)".
-fn on_c(bytes: u64, estimate: bool) -> String {
+/// Estimate label for space returned to the system volume, e.g. "+4.0 GiB on C: (estimate)".
+fn on_c(sys: &str, bytes: u64, estimate: bool) -> String {
     let b = fmt_bytes(bytes as f64);
     if estimate {
-        tr!("+{b} on C: (estimate)", "+{b} di C: (perkiraan)")
+        tr!("+{b} on {sys} (estimate)", "+{b} di {sys} (perkiraan)")
     } else {
-        tr!("+{b} on C:", "+{b} di C:")
+        tr!("+{b} on {sys}", "+{b} di {sys}")
     }
 }
 
@@ -101,6 +104,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
     let cleaner_script = cfg.paths.cleaner_script.as_str();
     let docker_cli = cfg.docker_cli(mode);
     let current = st.distro_name.clone().unwrap_or_default();
+    let sys = an.storage["system_volume_name"]
+        .as_str()
+        .unwrap_or("C:")
+        .to_string();
     // Compact each distro VHDX with enough reclaimable space.
     for d in an.storage["distros"]
         .as_array()
@@ -118,19 +125,22 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: format!("compact-vhdx:{name}"),
             kind: Kind::CompactVhdx { distro: name.clone(), path: path.clone(), docker: false },
-            title: tr!("Compact VHDX {name}", "Padatkan VHDX {name}"),
+            title: tr!(
+                "Shrink {name}'s disk file (compact VHDX)",
+                "Perkecil file disk {name} (padatkan VHDX)"
+            ),
             summary: tr!(
-                "Return the free space inside {name} to drive C:.",
-                "Kembalikan ruang kosong di dalam {name} ke drive C:."
+                "Gives the empty space inside {name}'s disk file back to {sys}.",
+                "Mengembalikan ruang kosong di dalam file disk {name} ke {sys}."
             ),
             est_bytes: Some(r),
-            est_label: on_c(r, true),
+            est_label: on_c(&sys, r, true),
             command: format!(
                 "wsl.exe -d {name} -u root -- fstrim -v /\nwsl.exe --shutdown\ndiskpart /s script:\n  select vdisk file=\"{path}\"\n  attach vdisk readonly\n  compact vdisk\n  detach vdisk"
             ),
             impact: tr!(
-                "All WSL distros and Docker Desktop stop (including this dashboard, terminal sessions and agents in WSL). Compacting {} can take 10–30 minutes. The dashboard starts again automatically afterwards.",
-                "Semua distro WSL dan Docker Desktop berhenti (termasuk dashboard ini, sesi terminal dan agent di WSL). Compact {} bisa makan 10–30 menit. Dashboard dinyalakan lagi otomatis setelahnya.",
+                "All WSL distros and Docker Desktop stop (including this dashboard, terminal sessions and agents in WSL). Shrinking a {} file can take 10–30 minutes. The dashboard starts again by itself afterwards.",
+                "Semua distro WSL dan Docker Desktop berhenti (termasuk dasbor ini, sesi terminal dan agen di WSL). Memperkecil file {} bisa memakan 10–30 menit. Dasbor menyala lagi sendiri setelahnya.",
                 fmt_bytes(ju(&d, "/host_bytes").unwrap_or(0) as f64)
             ),
             risk: "medium",
@@ -140,8 +150,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             reversible: false,
             undo: tr!(
-                "Nothing to undo; the VHDX file only shrinks. It can be cancelled during the countdown before it starts.",
-                "Tidak perlu dibatalkan; file VHDX hanya mengecil. Bisa dibatalkan selama hitung mundur sebelum mulai."
+                "Cannot be undone, and nothing needs undoing: the file only shrinks. You can still cancel during the countdown.",
+                "Tidak bisa dikembalikan, dan tidak perlu: file hanya mengecil. Masih bisa dibatalkan selama hitung mundur."
             ),
             needs_admin: true,
             needs_wsl_shutdown: true,
@@ -149,23 +159,30 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             unavailable_reason: path
                 .is_empty()
                 .then(|| tr!("VHDX path unknown", "path VHDX tidak diketahui")),
+            warning: None,
             manual: false,
         });
         if d["sparse"] == false && (name == current || mode == Mode::Windows) {
             v.push(Plan {
                 id: format!("sparse-vhd:{name}"),
                 kind: Kind::SparseVhd { distro: name.clone() },
-                title: tr!("Enable sparse VHD {name}", "Aktifkan sparse VHD {name}"),
+                title: tr!(
+                    "Let {name}'s disk shrink by itself (sparse VHD)",
+                    "Biarkan disk {name} mengecil sendiri (sparse VHD)"
+                ),
                 summary: tr!(
-                    "The VHDX shrinks automatically when files are deleted, with no manual compact.",
-                    "VHDX otomatis mengecil saat file dihapus, tanpa compact manual."
+                    "The disk file gets smaller on its own when you delete files, so you no longer need to shrink it by hand.",
+                    "File disk mengecil sendiri saat file dihapus, jadi tidak perlu diperkecil manual lagi."
                 ),
                 est_bytes: None,
-                est_label: tr!("prevents regrowth", "mencegah pertumbuhan ulang"),
+                est_label: tr!(
+                    "keeps the disk file small from now on",
+                    "file disk tetap kecil ke depannya"
+                ),
                 command: format!("wsl.exe --shutdown\nwsl.exe --manage {name} --set-sparse true"),
                 impact: tr!(
-                    "WSL and Docker Desktop stop briefly; the dashboard starts again automatically.",
-                    "WSL dan Docker Desktop berhenti sebentar; dashboard dinyalakan lagi otomatis."
+                    "WSL and Docker Desktop stop briefly; the dashboard starts again by itself.",
+                    "WSL dan Docker Desktop berhenti sebentar; dasbor menyala lagi sendiri."
                 ),
                 risk: "high",
                 risk_detail: tr!(
@@ -181,7 +198,11 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 needs_wsl_shutdown: true,
                 available: true,
                 unavailable_reason: None,
-                manual: false,
+                warning: Some(tr!(
+                    "High risk: Microsoft has flagged possible data corruption. Back up first (wsl --export).",
+                    "Risiko tinggi: Microsoft pernah menandai potensi korupsi data. Buat cadangan dulu (wsl --export)."
+                )),
+            manual: false,
             });
         }
     }
@@ -194,19 +215,22 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: "compact-vhdx:docker-data".into(),
             kind: Kind::CompactVhdx { distro: "docker-desktop".into(), path: path.to_string(), docker: true },
-            title: tr!("Compact the Docker data disk", "Compact disk data Docker"),
+            title: tr!(
+                "Shrink Docker's disk file (compact VHDX)",
+                "Perkecil file disk Docker (padatkan VHDX)"
+            ),
             summary: tr!(
-                "Return the free space in docker_data.vhdx to drive C:.",
-                "Kembalikan ruang kosong di docker_data.vhdx ke drive C:."
+                "Gives the empty space in docker_data.vhdx back to {sys}.",
+                "Mengembalikan ruang kosong di docker_data.vhdx ke {sys}."
             ),
             est_bytes: Some(r),
-            est_label: on_c(r, true),
+            est_label: on_c(&sys, r, true),
             command: format!(
                 "Stop-Process 'Docker Desktop','com.docker.backend','com.docker.build'\nwsl.exe -d docker-desktop -- fstrim -v /mnt/docker-desktop-disk\nwsl.exe --shutdown\ndiskpart /s script:\n  select vdisk file=\"{path}\"\n  attach vdisk readonly\n  compact vdisk\n  detach vdisk"
             ),
             impact: tr!(
-                "Docker Desktop is closed and all WSL distros stop (including this dashboard). Running containers stop too. Docker Desktop is not restarted automatically.",
-                "Docker Desktop ditutup dan semua distro WSL berhenti (termasuk dashboard ini). Container yang berjalan ikut berhenti. Docker Desktop tidak dinyalakan ulang otomatis."
+                "Docker Desktop is closed and all WSL distros stop (including this dashboard). Running containers stop too. Docker Desktop is not started again by itself.",
+                "Docker Desktop ditutup dan semua distro WSL berhenti (termasuk dasbor ini). Container yang berjalan ikut berhenti. Docker Desktop tidak dinyalakan ulang otomatis."
             ),
             risk: "medium",
             risk_detail: tr!(
@@ -215,13 +239,14 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             ),
             reversible: false,
             undo: tr!(
-                "Nothing to undo; it can be cancelled during the countdown.",
-                "Tidak perlu dibatalkan; bisa dibatalkan selama hitung mundur."
+                "Cannot be undone, and nothing needs undoing. You can still cancel during the countdown.",
+                "Tidak bisa dikembalikan, dan tidak perlu. Masih bisa dibatalkan selama hitung mundur."
             ),
             needs_admin: true,
             needs_wsl_shutdown: true,
             available: true,
             unavailable_reason: None,
+            warning: None,
             manual: false,
         });
     }
@@ -240,14 +265,14 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: "delete-stale-swap".into(),
             kind: Kind::DeleteStaleSwap { paths: stale.iter().map(|(p, _)| p.clone()).collect() },
-            title: tr!("Delete old swap.vhdx", "Hapus swap.vhdx lama"),
+            title: tr!("Delete old WSL swap files", "Hapus file swap WSL lama"),
             summary: tr!(
                 "{} swap files from earlier WSL sessions, not in use.",
                 "{} file swap dari sesi WSL sebelumnya, tidak sedang dipakai.",
                 stale.len()
             ),
             est_bytes: Some(total),
-            est_label: on_c(total, false),
+            est_label: on_c(&sys, total, false),
             command: stale.iter().map(|(p, _)| format!("rm {}", win_to_wsl(p))).collect::<Vec<_>>().join("\n"),
             impact: tr!(
                 "None; WSL creates a new swap file at start. The lock state is checked again just before deleting.",
@@ -267,6 +292,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             needs_wsl_shutdown: false,
             available: true,
             unavailable_reason: None,
+            warning: None,
             manual: false,
         });
     }
@@ -285,7 +311,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: "docker-prune".into(),
             kind: Kind::DockerPrune,
-            title: "Docker system prune".into(),
+            title: tr!(
+                "Remove unused Docker data (docker system prune)",
+                "Hapus data Docker tak terpakai (docker system prune)"
+            ),
             summary: tr!(
                 "Remove stopped containers, unused networks, dangling images and build cache.",
                 "Hapus container berhenti, network tak terpakai, image dangling dan build cache."
@@ -299,12 +328,17 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                         fmt_bytes(e as f64)
                     )
                 })
-                .unwrap_or_else(|| tr!("run docker df first", "jalankan docker df dulu")),
+                .unwrap_or_else(|| {
+                    tr!(
+                        "check Docker usage first",
+                        "cek pemakaian Docker dulu"
+                    )
+                }),
             command: format!("{docker_cli} system prune -f"),
             impact: if mode.windows_host() {
                 tr!(
-                    "Space returns inside docker_data.vhdx; to free C: as well, compact the Docker disk afterwards. Volumes and tagged images are not touched.",
-                    "Ruang kembali di dalam docker_data.vhdx; agar C: ikut lega, compact disk Docker setelahnya. Volume dan image bertag tidak disentuh."
+                    "Space returns inside docker_data.vhdx; to free {sys} as well, shrink Docker's disk file afterwards. Volumes and tagged images are not touched.",
+                    "Ruang kembali di dalam docker_data.vhdx; agar {sys} ikut lega, perkecil file disk Docker setelahnya. Volume dan image bertag tidak disentuh."
                 )
             } else {
                 tr!(
@@ -320,7 +354,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             reversible: false,
             undo: tr!(
                 "Cannot be undone once it runs; images can be pulled or built again.",
-                "Tidak bisa dibatalkan setelah berjalan; image bisa di-pull/build ulang."
+                "Tidak bisa dikembalikan setelah berjalan; image bisa di-pull/build ulang."
             ),
             needs_admin: false,
             needs_wsl_shutdown: false,
@@ -331,6 +365,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     "Docker tidak berjalan (dashboard tidak menyalakannya)"
                 )
             }),
+            warning: None,
             manual: false,
         });
     }
@@ -389,7 +424,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 needs_wsl_shutdown: false,
                 available: true,
                 unavailable_reason: None,
-                manual: false,
+                warning: None,
+            manual: false,
             });
         }
     }
@@ -403,7 +439,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
         id: "cleaner-auto".into(),
         kind: Kind::CleanerAuto,
-        title: tr!("Storage Cleaner: auto rules", "Storage Cleaner: aturan auto"),
+        title: tr!("Storage Cleaner: auto rules", "Storage Cleaner: aturan otomatis"),
         summary: tr!(
             "Old temp files, browser/app caches, Windows & WSL package caches, crash dumps, Downloads > 30 days (to the Recycle Bin).",
             "Temp lama, cache browser/app, cache paket Windows & WSL, crash dump, Downloads > 30 hari (ke Recycle Bin)."
@@ -414,8 +450,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             .unwrap_or_else(|| tr!("run the cleaner report first", "jalankan laporan cleaner dulu")),
         command: format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {} -Action Clean", ps_quote(cleaner_script)),
         impact: tr!(
-            "Caches are rebuilt when used. Deleted WSL caches free space inside the VHDX, not directly on C:.",
-            "Cache dibuat ulang saat dipakai. Cache WSL yang dihapus membebaskan ruang di dalam VHDX, bukan langsung di C:."
+            "Caches are rebuilt when used. Deleted WSL caches free space inside the WSL disk file, not directly on {sys}.",
+            "Cache dibuat ulang saat dipakai. Cache WSL yang dihapus membebaskan ruang di dalam file disk WSL, bukan langsung di {sys}."
         ),
         risk: "low",
         risk_detail: tr!(
@@ -431,6 +467,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         needs_wsl_shutdown: false,
         available: true,
         unavailable_reason: None,
+        warning: None,
         manual: false,
     });
     }
@@ -442,12 +479,12 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             id: "wslconfig-autoreclaim".into(),
             kind: Kind::WslconfigSet { key: "autoMemoryReclaim".into(), value: "dropCache".into() },
             title: tr!(
-                "Set autoMemoryReclaim=dropCache",
-                "Atur autoMemoryReclaim=dropCache"
+                "Return idle WSL memory to Windows (autoMemoryReclaim)",
+                "Kembalikan memori WSL yang menganggur ke Windows (autoMemoryReclaim)"
             ),
             summary: tr!(
-                "WSL returns cache to Windows when the VM is idle.",
-                "WSL mengembalikan cache ke Windows saat VM menganggur."
+                "Adds autoMemoryReclaim=dropCache to .wslconfig, so WSL gives its cache back when it is idle.",
+                "Menambahkan autoMemoryReclaim=dropCache ke .wslconfig, agar WSL mengembalikan cache-nya saat menganggur."
             ),
             est_bytes: Some(held),
             est_label: tr!(
@@ -471,12 +508,13 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             reversible: true,
             undo: tr!(
                 "Undo restores .wslconfig from the backup.",
-                "Batalkan memulihkan .wslconfig dari cadangan."
+                "Kembalikan memulihkan .wslconfig dari cadangan."
             ),
             needs_admin: false,
             needs_wsl_shutdown: false,
             available: true,
             unavailable_reason: None,
+            warning: None,
             manual: false,
         });
     }
@@ -489,7 +527,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 v.push(Plan {
                     id: "wslconfig-memory".into(),
                     kind: Kind::WslconfigSet { key: "memory".into(), value: format!("{cap}GB") },
-                    title: tr!("Limit WSL memory to {cap} GB", "Batasi memory WSL ke {cap} GB"),
+                    title: tr!(
+                        "Cap WSL memory at {cap} GB (.wslconfig memory)",
+                        "Batasi memori WSL di {cap} GB (memory di .wslconfig)"
+                    ),
                     summary: tr!(
                         "P95 real usage {} of an effective limit of {}.",
                         "P95 pemakaian nyata {} dari batas efektif {}.",
@@ -518,13 +559,14 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     reversible: true,
                     undo: tr!(
                         "Undo restores .wslconfig from the backup.",
-                        "Batalkan memulihkan .wslconfig dari cadangan."
+                        "Kembalikan memulihkan .wslconfig dari cadangan."
                     ),
                     needs_admin: false,
                     needs_wsl_shutdown: false,
                     available: true,
                     unavailable_reason: None,
-                    manual: false,
+                    warning: None,
+            manual: false,
                 });
             }
             _ => {}
@@ -540,13 +582,17 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: "hiberfil-off".into(),
             kind: Kind::HiberfilOff,
-            title: tr!("Turn off hiberfil.sys", "Matikan hiberfil.sys"),
+            title: tr!(
+                "Turn off hibernation (hiberfil.sys)",
+                "Matikan hibernasi (hiberfil.sys)"
+            ),
             summary: tr!(
-                "Hibernate and Fast Startup are turned off.",
-                "Hibernate dan Fast Startup dimatikan."
+                "Frees {}. You lose Hibernate and Fast Startup.",
+                "Membebaskan {}. Hibernate dan Fast Startup tidak tersedia lagi.",
+                fmt_bytes(hiber as f64)
             ),
             est_bytes: Some(hiber),
-            est_label: on_c(hiber, false),
+            est_label: on_c(&sys, hiber, false),
             command: "powercfg /h off".into(),
             impact: tr!(
                 "Hibernate and Fast Startup are unavailable; a cold boot takes a little longer.",
@@ -560,36 +606,53 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             needs_wsl_shutdown: false,
             available: true,
             unavailable_reason: None,
+            warning: None,
             manual: false,
         });
     }
     // pagefile (manual only)
     let pf = ju(&an.memory, "/host/pagefile_bytes").unwrap_or(0);
     let pf_used = ju(&an.memory, "/host/pagefile_used").unwrap_or(0);
+    let commit_used = ju(&an.memory, "/host/commit_used").unwrap_or(0);
+    let commit_limit = ju(&an.memory, "/host/commit_limit").unwrap_or(0);
     if pf as f64 >= 8.0 * GIB && (pf_used as f64) < pf as f64 * 0.1 {
+        let up_to = pagefile_shrink(pf, pf_used, commit_used, commit_limit);
         v.push(Plan {
             id: "pagefile-manual".into(),
             kind: Kind::Manual,
-            title: tr!("Review the pagefile.sys size", "Tinjau ukuran pagefile.sys"),
+            title: tr!(
+                "Shrink the Windows paging file (pagefile.sys)",
+                "Perkecil file paging Windows (pagefile.sys)"
+            ),
             summary: tr!(
                 "pagefile.sys is {} but only {} is used.",
-                "pagefile.sys {} tetapi terpakai {}.",
+                "pagefile.sys berukuran {} tetapi hanya {} yang terpakai.",
                 fmt_bytes(pf as f64),
                 fmt_bytes(pf_used as f64)
             ),
             est_bytes: None,
-            est_label: "manual".into(),
-            command: "SystemPropertiesPerformance.exe → Advanced → Virtual memory → Change".into(),
+            est_label: match up_to {
+                Some(b) => tr!(
+                    "up to about {} on {sys}",
+                    "hingga sekitar {} di {sys}",
+                    fmt_bytes(b as f64)
+                ),
+                None => tr!("depends on the size you pick", "tergantung ukuran yang dipilih"),
+            },
+            command: tr!(
+                "1. Press Win+R and run SystemPropertiesPerformance.exe\n2. Open Advanced, then Virtual memory: Change\n3. Untick 'Automatically manage paging file size', select {sys}\n4. Choose Custom size, enter a smaller maximum, press Set, then OK\n5. Restart Windows",
+                "1. Tekan Win+R lalu jalankan SystemPropertiesPerformance.exe\n2. Buka Advanced, lalu Virtual memory: Change\n3. Hilangkan centang 'Automatically manage paging file size', pilih {sys}\n4. Pilih Custom size, isi maksimum yang lebih kecil, tekan Set, lalu OK\n5. Restart Windows"
+            ),
             impact: tr!(
-                "Needs admin and a Windows restart. A small pagefile can make apps fail when memory commit is high.",
-                "Butuh admin dan restart Windows. Pagefile kecil bisa membuat aplikasi gagal saat commit memori tinggi."
+                "Needs admin and a Windows restart. A pagefile that is too small can make apps fail when memory runs short.",
+                "Butuh admin dan restart Windows. Pagefile yang terlalu kecil bisa membuat aplikasi gagal saat memori kurang."
             ),
             risk: "medium",
             risk_detail: tr!(
-                "Commit is now {} of a {} limit.",
-                "Commit saat ini {} dari batas {}.",
-                fmt_bytes(ju(&an.memory, "/host/commit_used").unwrap_or(0) as f64),
-                fmt_bytes(ju(&an.memory, "/host/commit_limit").unwrap_or(0) as f64)
+                "Promised to apps (commit): {} of {}. Shrinking the pagefile lowers that limit.",
+                "Dijanjikan ke aplikasi (commit): {} dari {}. Memperkecil pagefile menurunkan batas itu.",
+                fmt_bytes(commit_used as f64),
+                fmt_bytes(commit_limit as f64)
             ),
             reversible: true,
             undo: tr!(
@@ -600,9 +663,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             needs_wsl_shutdown: false,
             available: false,
             unavailable_reason: Some(tr!(
-                "manual step; the dashboard does not change the pagefile",
-                "langkah manual; dashboard tidak mengubah pagefile"
+                "You do this yourself in Windows settings; Kestrel does not change the pagefile.",
+                "Langkah ini Anda lakukan sendiri di pengaturan Windows; Kestrel tidak mengubah pagefile."
             )),
+            warning: None,
             manual: true,
         });
     }
@@ -613,6 +677,34 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             .then(a.manual.cmp(&b.manual))
     });
     v
+}
+
+/// How much the pagefile can shrink while keeping 4 GiB of commit headroom and
+/// twice its current use; `None` when there is no safe room.
+pub fn pagefile_shrink(pf: u64, pf_used: u64, commit_used: u64, commit_limit: u64) -> Option<u64> {
+    let margin = 4 * GIB as u64;
+    let by_use = pf.saturating_sub(pf_used.saturating_mul(2).max(GIB as u64));
+    let by_commit = commit_limit
+        .saturating_sub(commit_used)
+        .saturating_sub(margin);
+    let b = by_use.min(by_commit);
+    (b as f64 >= GIB).then_some(b)
+}
+
+/// A plan's title in both languages, for the log (`{"en", "id"}`).
+fn title_both(ctx: &Ctx, id: &str, fallback: &str) -> Value {
+    let one = |code: &str| {
+        crate::i18n::with_lang(code, || {
+            let (an, ex) = crate::collector::current_analysis(ctx);
+            let st = ctx.state.read().map(|s| s.clone()).unwrap_or_default();
+            catalog(&st, &an, &ex, &ctx.cfg, ctx.mode)
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.title)
+                .unwrap_or_else(|| fallback.to_string())
+        })
+    };
+    json!({"en": one("en"), "id": one("id")})
 }
 
 /// Queue an approved action; returns the run id.
@@ -627,14 +719,12 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
     let id = ctx
         .db
         .create_run(&plan.id, &plan.title, at, &plan.command, plan.est_bytes)?;
-    ctx.db.event(
+    ctx.db.event_msg(
         "info",
         "action",
-        &tr!("Approved: {}", "Disetujui: {}", plan.title),
-        &tr!(
-            "starts in {} seconds; Undo cancels",
-            "mulai dalam {} detik; Batalkan menghentikannya",
-            ctx.cfg.actions.grace_seconds
+        &Msg::new(
+            "action.approved",
+            json!({"title": title_both(ctx, &plan.id, &plan.title), "secs": ctx.cfg.actions.grace_seconds}),
         ),
     );
     Ok(id)
@@ -643,11 +733,10 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
 /// Undo: cancel a pending run, or restore the backup of a finished reversible run.
 pub fn undo(ctx: &Ctx, run_id: i64) -> Result<String, String> {
     if ctx.db.cancel_pending(run_id) {
-        ctx.db.event(
+        ctx.db.event_msg(
             "info",
             "action",
-            &tr!("Cancelled before it ran", "Dibatalkan sebelum berjalan"),
-            &format!("run #{run_id}"),
+            &Msg::new("action.cancelled", json!({"run": run_id})),
         );
         return Ok(tr!("cancelled", "dibatalkan"));
     }
@@ -669,17 +758,16 @@ pub fn undo(ctx: &Ctx, run_id: i64) -> Result<String, String> {
             Some(&tr!("restored from backup", "dipulihkan dari backup")),
             None,
         )?;
-        ctx.db.event(
+        ctx.db.event_msg(
             "info",
             "action",
-            &tr!("Undo: .wslconfig restored", "Undo: .wslconfig dipulihkan"),
-            &backup,
+            &Msg::new("action.restored", json!({"backup": backup})),
         );
         return Ok(tr!("restored", "dipulihkan"));
     }
     Err(tr!(
         "a run with status '{status}' cannot be undone",
-        "run berstatus '{status}' tidak bisa dibatalkan"
+        "run berstatus '{status}' tidak bisa dikembalikan"
     ))
 }
 
@@ -756,20 +844,22 @@ pub fn executor(
                     )),
                     None,
                 );
-                ctx.db.event(
+                ctx.db.event_msg(
                     "watch",
                     "action",
-                    &tr!("Action skipped", "Tindakan dilewati"),
-                    &action_id,
+                    &Msg::new("action.skipped", json!({"action_id": action_id})),
                 );
                 continue;
             };
             let _ = ctx.db.update_run(id, "running", None, None);
-            ctx.db.event(
+            let title = title_both(&ctx, &plan.id, &plan.title);
+            ctx.db.event_msg(
                 "info",
                 "action",
-                &tr!("Running: {}", "Berjalan: {}", plan.title),
-                &plan.command,
+                &Msg::new(
+                    "action.running",
+                    json!({"title": title, "command": plan.command}),
+                ),
             );
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
@@ -779,33 +869,26 @@ pub fn executor(
                         let _ = ctx2
                             .db
                             .update_run(id, "done", Some(&msg), backup.as_deref());
-                        ctx2.db.event(
+                        ctx2.db.event_msg(
                             "info",
                             "action",
-                            &tr!("Done: {}", "Selesai: {}", plan.title),
-                            &msg,
+                            &Msg::new("action.done", json!({"title": title, "result": msg})),
                         );
                     }
                     Ok(Outcome::External(msg)) => {
                         let _ = ctx2.db.update_run(id, "external", Some(&msg), None);
-                        ctx2.db.event(
+                        ctx2.db.event_msg(
                             "info",
                             "action",
-                            &tr!(
-                                "Handed to Windows: {}",
-                                "Diserahkan ke Windows: {}",
-                                plan.title
-                            ),
-                            &msg,
+                            &Msg::new("action.external", json!({"title": title, "result": msg})),
                         );
                     }
                     Err(e) => {
                         let _ = ctx2.db.update_run(id, "failed", Some(&e), None);
-                        ctx2.db.event(
+                        ctx2.db.event_msg(
                             "critical",
                             "action",
-                            &tr!("Failed: {}", "Gagal: {}", plan.title),
-                            &e,
+                            &Msg::new("action.failed", json!({"title": title, "error": e})),
                         );
                     }
                 }
@@ -1083,15 +1166,10 @@ fn check_external(ctx: &Ctx, run_id: i64) {
     let _ = ctx
         .db
         .update_run(run_id, if ok { "done" } else { "failed" }, Some(&msg), None);
-    ctx.db.event(
+    ctx.db.event_msg(
         if ok { "info" } else { "critical" },
         "action",
-        &if ok {
-            tr!("Windows script finished", "Skrip Windows selesai")
-        } else {
-            tr!("Windows script failed", "Skrip Windows gagal")
-        },
-        &msg,
+        &Msg::new("action.script_done", json!({"ok": ok, "message": msg})),
     );
     let _ = std::fs::rename(&done, format!("{done}.read"));
 }
@@ -1212,15 +1290,24 @@ mod tests {
         crate::i18n::set("en");
         let plans = sample_plans();
         let swap = plans.iter().find(|p| p.id == "delete-stale-swap").unwrap();
-        assert_eq!(swap.title, "Delete old swap.vhdx");
+        assert_eq!(swap.title, "Delete old WSL swap files");
         assert_eq!(swap.est_label, "+3.0 GiB on C:");
         assert_eq!(total_estimate(&plans), 9 * 1073741824);
         crate::i18n::set("id");
         let plans = sample_plans();
         let swap = plans.iter().find(|p| p.id == "delete-stale-swap").unwrap();
-        assert_eq!(swap.title, "Hapus swap.vhdx lama");
+        assert_eq!(swap.title, "Hapus file swap WSL lama");
         assert_eq!(swap.est_label, "+3,0 GiB di C:");
         assert_eq!(total_estimate(&plans), 9 * 1073741824);
+    }
+
+    #[test]
+    fn pagefile_room_keeps_commit_headroom() {
+        let g = 1073741824u64;
+        // 24 GiB pagefile, 0.5 GiB used, commit 35 of 55 GiB: 16 GiB (commit room − 4 GiB).
+        assert_eq!(pagefile_shrink(24 * g, g / 2, 35 * g, 55 * g), Some(16 * g));
+        // Commit close to the limit: no safe room.
+        assert_eq!(pagefile_shrink(24 * g, g / 2, 53 * g, 55 * g), None);
     }
 
     #[test]

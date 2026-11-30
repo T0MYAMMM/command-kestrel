@@ -19,7 +19,7 @@ let logFilter = "all";
 
 // ---------- helpers ----------
 // Attributes that identify a control across re-renders (to keep keyboard focus).
-const FOCUS_KEYS = ["id", "data-review", "data-job", "data-undo", "data-sort", "data-lf", "data-group", "data-distro", "data-flagged", "data-key", "href"];
+const FOCUS_KEYS = ["id", "data-review", "data-job", "data-undo", "data-sort", "data-lf", "data-group", "data-distro", "data-flagged", "data-key", "data-ev", "href"];
 
 function setHTML(el, html) {
   if (!el || el._html === html) return false;
@@ -70,7 +70,7 @@ function bindGo(root) {
   root.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => go(b.dataset.go)));
   root.querySelectorAll("[data-review]").forEach((b) => (b.onclick = () => review(b.dataset.review)));
   root.querySelectorAll("[data-job]").forEach((b) => (b.onclick = () => startJob(b.dataset.job, b.dataset.label || b.dataset.job)));
-  root.querySelectorAll("[data-undo]").forEach((b) => (b.onclick = () => undoRun(b.dataset.undo)));
+  root.querySelectorAll("[data-undo]").forEach((b) => (b.onclick = () => undoRun(b.dataset.undo, b.dataset.cancel === "1")));
 }
 
 /** Worst level among alerts whose id equals or starts with one of `ids`. */
@@ -91,7 +91,7 @@ const diskApi = (s) => (winHost(s) ? `GetDiskFreeSpaceExW(${sysName(s)}\\)` : `s
 const diskTitle = (s) => (s.storage?.c?.letter ? t("disk.letter", { name: sysName(s) }) : t("disk.system"));
 const volName = (v) => (v.letter ? `${v.letter}:` : v.mount || v.label || v.id || "?");
 const isSystemVol = (s, v) => v.system === true || (!!v.letter && `${v.letter}:` === sysName(s));
-const consumerLabel = (s, c) => (c.kind === "windows" || c.kind === "host" ? t("hero.hostApps", { host: hostName(s) }) : c.label);
+const consumerLabel = (s, c) => (c.kind === "windows" || c.kind === "host" ? t("hero.rest", { name: sysName(s) }) : c.label);
 const kindLabel = (k) => (["alert", "action", "scan", "system"].includes(k) ? t(`kind.${k}`) : k);
 // Recommendations whose estimate is disk space on the system volume.
 const DISK_PLANS = ["CompactVhdx", "DeleteStaleSwap", "CacheClean", "CleanerAuto", "HiberfilOff"];
@@ -111,6 +111,25 @@ async function loadHistory(keys, range = app.range, points = 200) {
 }
 
 const rangeLabel = () => t(`range.${app.range}`);
+/** Shades for stacked bars, darkest first; the free remainder is --s4. */
+const SHADES = ["var(--s1)", "#4d5348", "var(--s2)", "#727c6b", "var(--s3)", "#a3ab9c", "#bcc3b5", "#d3d8cd", "#eceee8"];
+/** Worst live alert among ids (exact or prefix), or undefined. */
+function worstAlert(s, ids) {
+  const order = { critical: 0, watch: 1, info: 2 };
+  return s.alerts.filter((x) => ids.some((id) => x.id === id || x.id.startsWith(id))).sort((a, b) => (order[levelClass(a.level)] ?? 3) - (order[levelClass(b.level)] ?? 3))[0];
+}
+/** Card pill that says why: the worst alert's title, or "Healthy". */
+const reasonPill = (s, ids) => {
+  const a = worstAlert(s, ids);
+  return a ? `<span class="pill ${levelClass(a.level)}">${statusIcon(a.level)}<span class="sr-only">${esc(levelLabel(a.level))}: </span>${esc(a.title)}</span>` : pill("healthy");
+};
+/** Tab that holds the next step of the briefing. */
+function nextTab(next) {
+  const id = next.alert || "";
+  if (/^(reclaim-|vm-cache|stale-swap|docker-reclaim)/.test(id)) return "actions";
+  if (id === "wsl-swap") return "processes";
+  return moduleTab(next.module);
+}
 
 // ---------- public hooks ----------
 const SKELETONS = {
@@ -183,9 +202,14 @@ export function render(tab, s) {
 /** Draw a history chart once per range/key (not on every poll). */
 function histChart(el, keys, series, opts) {
   if (!el) return;
-  const sig = `${keys}|${app.range}|${el.clientWidth}|${opts.label || ""}`;
+  const sig = `${keys}|${app.range}|${el.clientWidth}|${opts.label || ""}|${opts.gate}`;
   if (el._key === sig) return;
   el._key = sig;
+  // gate === false: not enough history yet for this chart to mean anything.
+  if (opts.gate === false) {
+    el.innerHTML = `<div class="empty-chart">${esc(opts.emptyText)}</div>`;
+    return;
+  }
   loadHistory(keys).then((data) => {
     const ser = series.map((x, i) => ({ name: x.name, color: x.color || SERIES[i], points: (data[x.key] || []).map((p) => [p[0], x.map ? x.map(p[1]) : p[1]]) }));
     lineChart(el, ser, opts);
@@ -224,29 +248,37 @@ function healthBars(s) {
   return s.health.filter((h) => !(h.key === "battery" && noBat)).map((h) => {
     const known = HEALTH_KEYS.includes(h.key);
     const w = h.value == null ? 0 : Math.min(100, h.value);
-    const lvl = h.level === "n/a" ? "info" : levelClass(h.level);
+    let lvl = h.level === "n/a" ? "info" : levelClass(h.level);
+    // Below the aim but above the alert threshold: amber, and the text says so.
+    const below = lvl === "healthy" && h.value != null && h.target != null && h.value < h.target;
+    if (below) lvl = "watch";
     const label = known ? t(`health.${h.key}`) : h.label;
     const value = h.value == null ? t("health.na") : known ? t(`health.${h.key}Val`, { v: num(h.value, 1) }) : h.value_label;
-    const target = h.target != null ? t("health.target", { v: num(h.target, 0) }) : h.target_label;
+    const target = h.target != null ? t(below ? "health.belowAim" : "health.target", { v: num(h.target, 0) }) : h.target_label;
     const source = h.key === "storage" ? diskApi(s) : h.key === "memory" ? s.memory?.host?.source : s.battery?.source;
-    return `<div class="hbar"><div class="hbar-top"><span>${esc(label)}${h.level !== "n/a" && lvl !== "healthy" ? ` <span class="sr-only">(${esc(levelLabel(lvl))})</span>` : ""}</span><span><b ${src(source, s.now)}>${esc(value)}</b> <span class="muted small">${esc(target)}</span></span></div>
+    return `<div class="hbar"><div class="hbar-top"><span>${esc(label)}${h.level !== "n/a" && levelClass(h.level) !== "healthy" ? ` <span class="sr-only">(${esc(levelLabel(h.level))})</span>` : ""}</span><span><b ${src(source, s.now)}>${esc(value)}</b> <span class="muted small">· ${esc(target)}</span></span></div>
       <div class="hbar-track" aria-hidden="true"><div class="hbar-fill ${lvl}" style="width:${w}%"></div>${h.target != null ? `<div class="hbar-target" style="left:calc(${Math.min(100, h.target)}% - 1px)"></div>` : ""}</div></div>`;
   }).join("");
 }
 
 function ccBrief(s, el) {
   const b = s.briefing;
+  const next = b.next;
   // One list: every active alert, worst first; each row opens its tab.
   const shown = s.alerts.slice(0, 5);
   const more = s.alerts.length - shown.length;
+  // The last line says what to do first and links to where it is done.
+  const lines = b.lines.map((l, i) => (next && i === b.lines.length - 1
+    ? `<p class="next-step ${levelClass(next.level)}"><a href="#/${nextTab(next)}">${esc(l)}</a></p>`
+    : `<p>${esc(l)}</p>`)).join("");
   setHTML(el, `
-    <div class="card-head" style="margin-bottom:0"><h2 class="brief-title">${esc(t("cc.briefing"))}</h2><span class="spacer"></span>${infoBtn()}</div>
-    <div class="brief-text">${b.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>
-    <h3 class="sub-head"><span>${esc(t("cc.attention"))}</span>${s.alerts.length ? `<a href="#/actions">${esc(t("tab.actions"))}</a>` : ""}</h3>
-    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${esc(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span ${src(a.source, s.now)}>${esc(a.detail)}</span></span></a></li>`).join("")}</ul>
+    <div class="card-head" style="margin-bottom:0"><h2 class="brief-title">${esc(t("cc.briefing"))}</h2><span class="spacer"></span>${infoBtn(t("cc.briefTip"))}</div>
+    <div class="brief-text">${lines}</div>
+    <h3 class="sub-head"><span>${esc(t("cc.attention"))}${s.alerts.length ? ` <span class="muted small" style="font-weight:400">(${s.alerts.length})</span>` : ""}</span>${s.alerts.length ? `<a href="#/actions">${esc(t("tab.actions"))}</a>` : ""}</h3>
+    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${esc(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span data-label="${esc(a.title)}" ${src(a.source, s.now)}>${esc(a.detail)}</span></span></a></li>`).join("")}</ul>
       ${more > 0 ? `<p class="small" style="margin:8px 0 0"><a href="#/log">${esc(t("common.more", { n: more }))}</a></p>` : ""}`
       : `<div class="attn healthy"><span class="ic" aria-hidden="true">${icon.healthy}</span><span class="txt"><b>${esc(t("cc.allClear"))}</b>${esc(t("cc.allClearSub"))}</span></div>`}
-    <h3 class="sub-head" style="margin-top:14px"><span>${esc(t("cc.health"))}</span><span class="muted small" style="font-weight:400">${esc(t("cc.healthLegend"))}</span></h3>
+    <h3 class="sub-head" style="margin-top:14px"><span>${esc(t("cc.health"))}</span></h3>
     ${healthBars(s)}
     <div class="brief-meta">${esc(t("cc.briefMeta", { time: b.time, n: b.signals }))}</div>`);
 }
@@ -261,7 +293,7 @@ function heroConsumers(s) {
     }
     if (c.key === "docker" && st.docker?.used_bytes != null) out.usedBytes = st.docker.used_bytes;
     Object.assign(out, calloutText(out, st.distros));
-    if (c.key === "docker") out.sub = st.docker?.used_bytes != null ? t("hero.onHostReal", { v: bytes(c.bytes), real: bytes(st.docker.used_bytes) }) : t("hero.onHost", { v: bytes(c.bytes) });
+    if (c.key === "docker" && st.docker?.host_bytes != null) out.sub = st.docker?.used_bytes != null ? t("hero.onHostReal", { v: bytes(c.bytes), real: bytes(st.docker.used_bytes) }) : t("hero.onHost", { v: bytes(c.bytes) });
     return out;
   });
 }
@@ -287,18 +319,18 @@ function memSegments(s) {
     const vm = m.derived.vm_claimed || 0;
     const real = Math.min(vm, m.derived.wsl_real_used || 0);
     return [
-      { label: `${hostName(s)}: ${bytes(w.windows_only)}`, value: w.windows_only || 0, color: "var(--s1)", name: hostName(s) },
-      { label: `${t("mem.seg.wslReal")}: ${bytes(real)}`, value: real, color: "var(--s2)", name: t("mem.seg.wslReal") },
-      { label: t("mem.segLabel.wslCache", { v: bytes(vm - real) }), value: Math.max(0, vm - real), color: "var(--s3)", name: t("mem.seg.wslCache") },
-      { label: `${t("mem.seg.available")}: ${bytes(w.available)}`, value: w.available || 0, color: "var(--s4)", name: t("mem.seg.available") },
+      { label: `${hostName(s)}: ${bytes(w.windows_only)}`, value: w.windows_only || 0, color: "var(--s1)", name: hostName(s), source: t("mem.hostMinusVm") },
+      { label: `${t("mem.seg.wslReal")}: ${bytes(real)}`, value: real, color: "var(--s2)", name: t("mem.seg.wslReal"), source: m.wsl?.source || "/proc/meminfo" },
+      { label: t("mem.segLabel.wslCache", { v: bytes(vm - real) }), value: Math.max(0, vm - real), color: "var(--s3)", name: t("mem.seg.wslCache"), source: m.derived?.source },
+      { label: `${t("mem.seg.available")}: ${bytes(w.available)}`, value: w.available || 0, color: "var(--s4)", name: t("mem.seg.available"), source: w.source },
     ];
   }
   const cache = Math.min(w.cached || 0, w.available || 0);
   const free = Math.max(0, (w.available || 0) - cache);
   return [
-    { label: `${t("mem.seg.inUse")}: ${bytes(w.in_use)}`, value: w.in_use || 0, color: "var(--s1)", name: t("mem.seg.inUse") },
-    { label: `${t("mem.seg.cache")}: ${bytes(cache)}`, value: cache, color: "var(--s3)", name: t("mem.seg.cache") },
-    { label: `${t("mem.seg.free")}: ${bytes(free)}`, value: free, color: "var(--s4)", name: t("mem.seg.free") },
+    { label: `${t("mem.seg.inUse")}: ${bytes(w.in_use)}`, value: w.in_use || 0, color: "var(--s1)", name: t("mem.seg.inUse"), source: w.source },
+    { label: `${t("mem.seg.cache")}: ${bytes(cache)}`, value: cache, color: "var(--s3)", name: t("mem.seg.cache"), source: w.source },
+    { label: `${t("mem.seg.unusedRam")}: ${bytes(free)}`, value: free, color: "var(--s4)", name: t("mem.seg.unusedRam"), source: w.source },
   ];
 }
 
@@ -311,32 +343,23 @@ function ccGauge(s, el) {
   if (w?.total == null) return setHTML(el, unavailable(s.modules.host_fast, t("tab.memory")));
   const vm = feat("vmmem", s);
   const [n, u] = bytesParts(w.in_use, "GiB");
-  const stats = vm
-    ? [
-      [`${swatch("var(--s1)")}${esc(hostName(s))}`, bytes(w.windows_only), t("mem.hostMinusVm")],
-      [`${swatch("var(--s2)")}${esc(t("mem.wsl"))}`, bytes(m.derived.vm_claimed), m.vmmem?.source],
-      [`${swatch("var(--s4)")}${esc(t("mem.seg.available"))}`, bytes(w.available), "GlobalMemoryStatusEx.ullAvailPhys"],
-    ]
-    : [
-      [`${swatch("var(--s1)")}${esc(t("mem.seg.inUse"))}`, bytes(w.in_use), w.source],
-      [`${swatch("var(--s3)")}${esc(t("mem.seg.cache"))}`, w.cached != null ? bytes(w.cached) : na(), w.source],
-      [`${swatch("var(--s4)")}${esc(t("mem.seg.available"))}`, bytes(w.available), w.source],
-    ];
-  const caption = vm
-    ? t("mem.ramUsed", { pct: pct((w.in_use / w.total) * 100), cache: bytes(m.derived.vm_cache_held) })
-    : t("mem.ramUsedHost", { pct: pct((w.in_use / w.total) * 100), cache: w.cached != null ? bytes(w.cached) : na() });
+  // The legend matches the gauge segments; "free" is said once, in the caption.
+  const stats = gaugeSegs(s).map((g) => [`${swatch(g.color)}${esc(g.name)}`, bytes(g.value), g.source, g.name]);
+  const free = t("mem.freeOf", { free: bytes(w.available), total: bytes(w.total), pct: pct((w.available / w.total) * 100, 0) });
   setHTML(el, `
-    <div class="card-head" style="margin-bottom:4px">${titleLink("memory", t("mem.now"), "h2", "brief-title")}<span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip"))}</div>
+    <div class="card-head" style="margin-bottom:4px">${titleLink("memory", t("mem.now"), "h2", "brief-title")}<span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip", { host: hostName(s) }))}</div>
     <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}
-      <div class="gauge-center"><div class="num" ${src(w.source, m.ts)}>${n}</div><div class="unit">${esc(t("mem.usedOf", { unit: u, total: bytes(w.total) }))}</div></div>
+      <div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${n}</div><div class="unit">${esc(t("mem.usedOf", { unit: u, total: bytes(w.total) }))}</div></div>
     </div>
-    <div class="gauge-scale" aria-hidden="true"><span>0</span><span>${num(w.total / GIB, 0)}</span></div>
-    <div class="small muted gauge-cap" style="text-align:center;margin-top:8px">${esc(caption)}</div>
-    <div class="mini-stats">
-      ${stats.map(([k, v, source]) => `<div><div class="k">${k}</div><div class="v" ${src(source, m.ts)}>${v}</div></div>`).join("")}
+    <div class="gauge-scale" aria-hidden="true"><span>0</span><span>${esc(bytes(w.total))}</span></div>
+    <div class="small gauge-cap" style="text-align:center;margin-top:8px;color:var(--ink-2)">${swatch("var(--s4)")} <span ${src(w.source, m.ts)}>${esc(free)}</span></div>
+    <div class="mini-stats" style="grid-template-columns:repeat(${stats.length},minmax(0,1fr))">
+      ${stats.map(([k, v, source, name]) => `<div><div class="k">${k}</div><div class="v" data-label="${esc(name)}" ${src(source, m.ts)}>${v}</div></div>`).join("")}
     </div>`);
 }
 
+/** The plan's own warning (why the risk is high), shown on the card itself. */
+const warnLine = (r) => (r.warning ? `<div class="small plan-warn">${icon.critical}<span>${esc(r.warning)}</span></div>` : "");
 const planIcon = (r) => (r.id.startsWith("compact") ? icon.disk : r.id.startsWith("wslconfig") ? icon.chip : r.id.startsWith("docker") ? icon.docker : icon.doc);
 
 function ccApprovals(s, el) {
@@ -352,7 +375,8 @@ function ccApprovals(s, el) {
       <div><dt>${esc(t("ap.estimate"))}</dt><dd>${esc(r.est_label)}</dd></div>
       <div><dt>${esc(t("ap.admin"))}</dt><dd>${esc(r.needs_admin ? t(winHost(s) ? "common.yesUac" : "common.yes") : t("common.no"))}</dd></div>
       ${wsl ? `<div><dt>${esc(t("ap.wslShutdown"))}</dt><dd>${esc(t(r.needs_wsl_shutdown ? "common.yes" : "common.no"))}</dd></div>` : ""}
-      <div><dt>${esc(t("ap.riskUndo"))}</dt><dd>${esc(riskLabel(r.risk))} · ${esc(t(r.reversible ? "ap.undoYes" : "ap.undoNo"))}</dd></div></dl>`;
+      <div><dt>${esc(t("ap.risk"))}</dt><dd>${esc(t(`risk.${r.risk}`))}</dd></div>
+      <div><dt>${esc(t("ap.undoable"))}</dt><dd>${esc(t(r.reversible ? "common.yes" : "common.no"))}</dd></div></dl>`;
   const sub = s.reclaim_estimate && diskPlans(s).length
     ? t("ap.subFree", { ready: avail.length, v: bytes(s.reclaim_estimate), name })
     : t("ap.sub", { ready: avail.length, held: recs.length - avail.length });
@@ -362,12 +386,12 @@ function ccApprovals(s, el) {
     ${top ? `<article class="approval top">
         <div class="approval-head"><div class="thumb" aria-hidden="true">${planIcon(top)}</div>
           <div class="grow"><div class="tags" style="margin-bottom:4px">${top.est_bytes && sized.length > 1 ? `<span class="tag">${esc(t("ap.biggest"))}</span>` : ""}${top.needs_wsl_shutdown ? pill("critical", t("ap.stopsWsl")) : ""}${top.needs_admin ? pill("watch", t("ap.adminTag")) : ""}</div>
-          <h4 class="title" style="margin:0">${esc(top.title)}</h4><div class="small muted">${esc(top.summary)}</div></div></div>
+          <h4 class="title" style="margin:0">${esc(top.title)}</h4><div class="small muted">${esc(top.summary)}</div>${warnLine(top)}</div></div>
         ${facts(top)}
         <div class="approval-foot"><span class="spacer"></span><button class="btn dark" type="button" data-review="${esc(top.id)}">${esc(t("common.review"))}</button></div>
       </article>` : stateBox(icon.healthy, t("ac.noneAvail"), "")}
     ${rest.slice(0, 3).map((r) => `<article class="approval"><div class="approval-head"><div class="thumb" aria-hidden="true">${planIcon(r)}</div>
-        <div class="grow"><h4 class="title" style="font-size:13px;margin:0">${esc(r.title)}</h4><div class="small muted">${esc(meta(r))}</div></div>
+        <div class="grow"><h4 class="title" style="font-size:13px;margin:0">${esc(r.title)}</h4><div class="small muted">${esc(meta(r))}</div>${warnLine(r)}</div>
         <button class="btn sm" type="button" data-review="${esc(r.id)}">${esc(t("common.review"))}</button></div></article>`).join("")}
     <p class="foot-note">${icon.shield}<span>${esc(t("ap.footer", { n: graceSeconds(s) }))}</span></p>`);
 }
@@ -376,7 +400,8 @@ function ccTrend(s, el) {
   const c = s.storage.c || {};
   const name = sysName(s);
   const ex = s.extras || {};
-  const proj = ex.disk_full_days != null ? t("kpi.fullIn", { n: num(ex.disk_full_days, 0) }) : ex.history_hours >= 6 ? t("kpi.notFalling") : t("kpi.needHistory", { n: num(ex.history_hours || 0, 1) });
+  const enough = ex.history_hours >= 6;
+  const proj = ex.disk_full_days != null ? t("kpi.fullIn", { n: num(ex.disk_full_days, 0) }) : enough ? t("kpi.notFalling") : t("kpi.needHistory", { n: num(ex.history_hours || 0, 1) });
   const title = t("cc.trend", { name, range: rangeLabel() });
   if (!el.querySelector("#cc-trend-line")) {
     el.innerHTML = `<div class="card-head"><h3 class="card-title" id="cc-trend-title"></h3><span class="spacer"></span></div>
@@ -385,13 +410,13 @@ function ccTrend(s, el) {
   $("#cc-trend-title").innerHTML = `<a href="#/storage">${esc(title)}</a>`;
   const lvl = levelOf(s, ["disk-full-soon"]);
   setHTML($("#cc-trend-proj"), `${ex.disk_full_days != null ? pill(lvl === "healthy" ? "info" : lvl, proj) : `<span class="muted">${esc(proj)}</span>`}${c.total ? ` <span class="muted">· ${esc(t("common.free", { v: bytes(c.free) }))}</span>` : ""}`);
-  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title });
+  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough });
 }
 
 function ccActivity(s, el) {
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
-    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.status"))}</th></tr></thead><tbody>
+    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
     ${s.events.slice(0, 8).map((e) => `<tr><td class="muted" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td>${esc(kindLabel(e.kind))}</td>
       <td><div style="font-weight:500">${esc(e.title)}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${esc(e.detail || "")}</div></td><td>${pill(e.level)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">${esc(t("act.empty"))}</td></tr>`}
     </tbody></table></div>`);
@@ -399,20 +424,51 @@ function ccActivity(s, el) {
 
 function ccMaint(s, el) {
   const today = new Date().toDateString();
+  const stLabel = (x) => (x === "ok" ? t("mt.ok") : x === "failed" ? t("mt.failed") : x);
   setHTML(el, `
     <div class="card-head"><h3 class="card-title">${esc(t("mt.title"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mt.sub"))}</span></div>
     ${s.maintenance.map((task) => {
-      const when = task.running ? Date.now() : task.next_run || task.last_run || Date.now();
+      // The tile is the next run's date; the text says when it last ran and when it runs next.
+      const when = task.running ? Date.now() : task.next_run || Date.now();
       const d = new Date(when);
-      const status = task.running ? t("mt.running") : `${t("mt.last", { ago: ago(task.last_run) })}${task.status ? ` · ${task.status}` : ""}`;
-      const next = task.every_hours ? t("mt.next", { when: inFuture(task.next_run) }) : t("mt.manual");
-      return `<div class="maint"><div class="date ${d.toDateString() === today ? "today" : ""}" aria-hidden="true"><span>${esc(d.toLocaleDateString(locale(), { weekday: "short" }))}</span><b>${d.getDate()}</b></div>
-        <div class="body"><b>${esc(task.label)}</b><span class="muted small">${esc(status + next)}</span></div>
-        ${task.task !== "rollup" ? `<button class="btn sm" type="button" data-job="${esc(task.task)}" data-label="${esc(task.label)}" ${task.running ? "disabled" : ""} aria-label="${esc(`${t(task.running ? "common.running" : "common.run")}: ${task.label}`)}">${esc(t(task.running ? "common.running" : "common.run"))}</button>` : ""}</div>`;
+      const last = task.running ? t("mt.running") : task.last_run ? t("mt.last", { ago: ago(task.last_run), status: stLabel(task.status || "") }) : t("mt.never");
+      const next = task.automatic ? t("mt.auto") : task.every_hours ? t("mt.next", { when: inFuture(task.next_run) }) : t("mt.manual");
+      const tile = `${d.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}`;
+      return `<div class="maint"><div class="date ${d.toDateString() === today ? "today" : ""}" title="${esc(t("mt.tile", { date: tile }))}"><span class="sr-only">${esc(t("mt.tile", { date: tile }))}</span><span aria-hidden="true">${esc(t("mt.nextShort"))}</span><b aria-hidden="true">${d.getDate()}</b></div>
+        <div class="body"><b>${esc(task.label)}</b><span class="muted small">${esc(`${last} · ${next}`)}</span></div>
+        ${task.task !== "rollup" ? `<button class="btn sm" type="button" data-job="${esc(task.task)}" data-label="${esc(task.label)}" ${task.running ? "disabled" : ""} aria-label="${esc(`${t(task.running ? "common.running" : "common.runNow")}: ${task.label}`)}">${esc(t(task.running ? "common.running" : "common.runNow"))}</button>` : ""}</div>`;
     }).join("")}`);
 }
 
 // ---------- storage ----------
+/** Largest folders as a tree: children under their parent, indented, biggest first. */
+function folderTree(list, limit = 25) {
+  const top = list.slice(0, limit);
+  const paths = new Set(top.map((f) => f.path.toLowerCase()));
+  const parentOf = (p) => {
+    const i = p.lastIndexOf("\\");
+    return i > 0 ? p.slice(0, i) : null;
+  };
+  const kids = new Map();
+  const roots = [];
+  for (const f of top) {
+    let par = parentOf(f.path);
+    while (par && !paths.has(par.toLowerCase())) par = parentOf(par);
+    if (par) {
+      const k = par.toLowerCase();
+      if (!kids.has(k)) kids.set(k, []);
+      kids.get(k).push(f);
+    } else roots.push(f);
+  }
+  const out = [];
+  const walk = (f, lvl) => {
+    out.push({ ...f, lvl });
+    (kids.get(f.path.toLowerCase()) || []).sort((a, b) => b.bytes - a.bytes).forEach((c) => walk(c, lvl + 1));
+  };
+  roots.sort((a, b) => b.bytes - a.bytes).forEach((f) => walk(f, 0));
+  return out;
+}
+
 function storage(s, root) {
   if (!root.querySelector("#st-flow")) {
     root.innerHTML = `
@@ -427,55 +483,59 @@ function storage(s, root) {
   const name = sysName(s);
   const phys = st.physical;
   const ssd = s.disk_health?.data?.disks?.[0]?.nvme_health;
-  const cons = [...st.consumers].sort((a, b) => b.bytes - a.bytes);
-  const maxC = Math.max(...cons.map((x) => x.bytes), 1);
+  // One stacked bar for the system volume, the same segments as the list under it.
+  const cons = [...st.consumers].filter((x) => x.bytes > 0).sort((a, b) => b.bytes - a.bytes)
+    .map((x, i) => ({ ...x, color: SHADES[i % SHADES.length], name: consumerLabel(s, x) }));
   const others = st.volumes.filter((v) => !isSystemVol(s, v));
+  const physLine = [phys?.model, phys?.bus, ssd?.available ? t("st.wearShort", { pct: ssd.percentage_used }) : ""].filter(Boolean).join(" · ");
+  const segs = [...cons.map((x) => ({ value: x.bytes, color: x.color, label: `${x.name}: ${bytes(x.bytes)}` })), { value: c.free, color: "var(--s4)", label: t("common.free", { v: bytes(c.free) }) }];
   setHTML($("#st-flow"), `
-    <div class="card-head"><h2 class="card-title">${esc(t("st.flow", { name }))}</h2>${infoBtn(t("st.flowTip"))}<span class="spacer"></span><span class="card-sub">${esc(t("st.measured", { ago: ago(st.ts) }))}</span></div>
-    <div class="flow">
-      <div class="flow-col"><div class="flow-node"><div class="k">${esc(t("st.physical"))}</div><div class="v">${esc(phys?.model || "SSD")}</div>
-        <div class="small muted" ${src(winHost(s) ? "IOCTL_STORAGE_QUERY_PROPERTY" : s.disk_health?.source, s.disk_health?.ts)}>${esc(phys?.bus || "")}${ssd?.available ? esc(t("st.wear", { pct: ssd.percentage_used, t: ssd.temperature_c })) : ""}</div></div></div>
-      <div class="flow-col"><div class="flow-node"><div class="k">${esc(t("disk.volume", { name }))}${c.fs ? ` (${esc(c.fs)})` : ""}</div><div class="v" ${src(diskApi(s), st.ts)}>${bytes(c.used)} <span class="small muted">/ ${bytes(c.total)}</span></div>
-        <div style="margin-top:8px">${segbar([{ value: c.used, color: "var(--s1)", label: t("common.used", { v: bytes(c.used) }) }, { value: c.free, color: "var(--s4)", label: t("common.freeLower", { v: bytes(c.free) }) }])}</div>
-        <div class="small" style="margin-top:6px">${pill(levelOf(s, [diskAlert(s)]), t("common.free", { v: bytes(c.free) }))}</div></div>
-        ${others.map((v) => {
-          const vn = volName(v);
-          const extra = v.label && v.label !== vn ? v.label : v.kind;
-          return `<div class="flow-node"><div class="k">${esc(t("disk.volume", { name: vn }))}${extra ? ` · ${esc(extra)}` : ""}</div><div class="v">${bytes(v.used)} <span class="small muted">/ ${bytes(v.total)}</span></div></div>`;
-        }).join("")}</div>
-      <div class="flow-col">${cons.map((x) => {
-        const hostKind = x.kind === "windows" || x.kind === "host";
-        const color = hostKind ? "var(--s2)" : "var(--s1)";
-        return `<div class="consumer">${swatch(color)}<span>${esc(consumerLabel(s, x))}</span><b ${src(hostKind ? t("st.consumerHostSrc", { name }) : t("st.consumerFileSrc"), st.ts)}>${bytes(x.bytes)}</b>
-        <div class="bar" aria-hidden="true"><i style="width:${(x.bytes / maxC) * 100}%;background:${color}"></i></div></div>`;
-      }).join("")}</div>
-    </div>`);
+    <div class="card-head"><h2 class="card-title">${esc(t("st.flow", { name }))}</h2>${infoBtn(t("st.flowTip", { name }))}<span class="spacer"></span><span class="card-sub">${esc(t("st.measured", { ago: ago(st.ts) }))}</span></div>
+    ${physLine ? `<div class="small muted" ${src(winHost(s) ? "IOCTL_STORAGE_QUERY_PROPERTY" : s.disk_health?.source, s.disk_health?.ts)} data-label="${esc(t("st.physical"))}">${esc(t("st.physicalLine", { v: physLine }))}</div>` : ""}
+    <div class="vol-head"><b>${esc(name)}${c.fs ? ` <span class="muted small" style="font-weight:400">(${esc(c.fs)})</span>` : ""}</b>
+      <span class="vol-used" ${src(diskApi(s), st.ts)}>${esc(t("st.usedOf", { used: bytes(c.used), total: bytes(c.total) }))}</span>
+      ${pill(levelOf(s, [diskAlert(s)]), t("common.free", { v: bytes(c.free) }))}</div>
+    ${segbar(segs, { height: 16 })}
+    <div class="consumer-grid">${cons.map((x) => {
+      const hostKind = x.kind === "windows" || x.kind === "host";
+      return `<div class="consumer">${swatch(x.color)}<span>${esc(x.name)}</span><b data-label="${esc(x.name)}" ${src(hostKind ? t("st.consumerHostSrc", { name }) : t("st.consumerFileSrc"), st.ts)}>${bytes(x.bytes)}</b></div>`;
+    }).join("")}<div class="consumer">${swatch("var(--s4)")}<span>${esc(t("st.freeSpace"))}</span><b>${bytes(c.free)}</b></div></div>
+    ${others.length ? `<div class="small muted other-drives">${esc(t("st.otherDrives"))} ${others.map((v) => {
+      const vn = volName(v);
+      const extra = v.label && v.label !== vn ? ` ${v.label}` : "";
+      return `<span class="tag">${esc(vn + extra)} · ${esc(t("st.usedOfShort", { used: bytes(v.used), total: bytes(v.total) }))}${v.kind === "network" ? ` · ${esc(t("st.network"))}` : ""}</span>`;
+    }).join(" ")}</div>` : ""}`);
 
   // distro table (WSL only)
   const dk = st.docker;
   if (show($("#st-distros"), feat("wsl", s))) {
     const state = (d) => (d.state === "Running" ? t("st.running") : d.state === "Stopped" ? t("st.stopped") : d.state);
+    const used = (d) => (d.used_bytes != null ? bytes(d.used_bytes)
+      : d.state === "Stopped" && d.name !== "docker-desktop" ? `<span class="na" title="${esc(d.used_reason || "")}">${esc(t("st.startToMeasure"))}</span>`
+      : `<span class="na" title="${esc(d.used_reason || "")}">${esc(na())}</span>`);
+    const sparse = (v) => (v === true ? pill("healthy", t("st.on")) : v === false ? `<span class="muted small">${esc(t("st.off"))}</span>` : naCell());
     const rows = st.distros.map((d) => `<tr class="${d.reclaimable_bytes > 3 * GIB ? "hl" : ""}">
         <td><b>${esc(d.name)}</b>${d.is_default ? ` <span class="tag">${esc(t("st.tagDefault"))}</span>` : ""}${d.is_current ? ` <span class="tag">${esc(t("st.tagCollector"))}</span>` : ""}<div class="muted small mono ellipsis" title="${esc(d.vhd_path)}">${esc(d.vhd_path)}</div></td>
         <td>${pill(d.state === "Running" ? "healthy" : "neutral", state(d))}</td>
         <td class="num" ${src(d.sources?.host_bytes, st.ts)}>${bytes(d.host_bytes)}</td>
-        <td class="num" ${src(d.sources?.used_bytes || d.used_reason, st.ts)}>${d.used_bytes != null ? bytes(d.used_bytes) : naCell()}</td>
-        <td class="num" ${src(d.sources?.virtual_bytes, st.ts)}>${bytes(d.virtual_bytes)}</td>
+        <td class="num" ${d.used_bytes != null ? src(d.sources?.used_bytes, st.ts) : ""}>${used(d)}</td>
+        <td class="num" ${src(d.sources?.virtual_bytes, st.ts)} ${d.name === "docker-desktop" ? `data-note="${esc(t("st.dockerDesktopDisk"))}"` : ""}>${bytes(d.virtual_bytes)}</td>
         <td class="num">${d.reclaimable_bytes != null ? `<span class="reclaim-hl" ${src(d.sources?.reclaimable_bytes, st.ts)}>${bytes(d.reclaimable_bytes)}</span>` : naCell()}</td>
-        <td>${d.sparse ? pill("healthy", t("st.sparse")) : `<span class="muted small">${esc(t("st.no"))}</span>`}</td></tr>`).join("");
+        <td>${sparse(d.sparse)}</td></tr>`).join("");
     setHTML($("#st-distros"), `
-      <div class="card-head"><h3 class="card-title">${esc(t("st.distros"))}</h3>${infoBtn(t("st.distrosTip"))}<span class="spacer"></span><span class="card-sub">${esc(t("st.distrosSub"))}</span></div>
-      <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.distro"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.host"))}</th><th class="num">${esc(t("st.col.used"))}</th><th class="num">${esc(t("st.col.virtual"))}</th><th class="num">${esc(t("st.col.reclaim"))}</th><th>${esc(t("st.col.sparse"))}</th></tr></thead>
+      <div class="card-head"><h3 class="card-title">${esc(t("st.distros"))}</h3>${infoBtn(t("st.distrosTip", { name }))}<span class="spacer"></span><span class="card-sub">${esc(t("st.distrosSub"))}</span></div>
+      <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.distro"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.host", { name }))}</th><th class="num">${esc(t("st.col.used"))}</th><th class="num" title="${esc(t("st.col.virtualTip"))}">${esc(t("st.col.virtual"))}</th><th class="num">${esc(t("st.col.reclaim"))}</th><th title="${esc(t("st.col.sparseTip"))}">${esc(t("st.col.sparse"))}</th></tr></thead>
       <tbody>${rows}
-        ${dk?.host_bytes ? `<tr class="${dk.reclaimable_bytes > 3 * GIB ? "hl" : ""}"><td><b>${esc(t("st.dockerData"))}</b><div class="muted small mono ellipsis">${esc(dk.path || "")}</div></td><td>${pill(dk.running ? "healthy" : "neutral", t(dk.running ? "st.running" : "st.off"))}</td>
-          <td class="num" ${src(dk.sources?.host_bytes, st.ts)}>${bytes(dk.host_bytes)}</td><td class="num" ${src(dk.sources?.used_bytes || dk.used_reason, st.ts)}>${dk.used_bytes != null ? bytes(dk.used_bytes) : naCell()}</td>
+        ${dk?.host_bytes ? `<tr class="${dk.reclaimable_bytes > 3 * GIB ? "hl" : ""}"><td><b>${esc(t("st.dockerData"))}</b><div class="muted small mono ellipsis">${esc(dk.path || "")}</div></td><td>${pill(dk.running ? "healthy" : "neutral", t(dk.running ? "st.running" : "st.stopped"))}</td>
+          <td class="num" ${src(dk.sources?.host_bytes, st.ts)}>${bytes(dk.host_bytes)}</td><td class="num" ${dk.used_bytes != null ? src(dk.sources?.used_bytes, st.ts) : ""}>${dk.used_bytes != null ? bytes(dk.used_bytes) : `<span class="na" title="${esc(dk.used_reason || "")}">${esc(t("st.startDocker"))}</span>`}</td>
           <td class="num">${bytes(dk.virtual_bytes)}</td><td class="num">${dk.reclaimable_bytes != null ? `<span class="reclaim-hl">${bytes(dk.reclaimable_bytes)}</span>` : naCell()}</td><td></td></tr>` : ""}
       </tbody></table></div>
-      <div class="small muted" style="margin-top:10px">${t("st.wslTotal", { total: esc(bytes(st.wsl_host_bytes)), reclaim: esc(bytes(st.reclaimable_bytes)) })}</div>`);
+      <div class="small muted" style="margin-top:10px">${t("st.wslTotal", { name: esc(name), total: esc(bytes(st.wsl_host_bytes)), reclaim: esc(bytes(st.reclaimable_bytes)) })}</div>`);
   }
 
   // trend
   const ex = s.extras || {};
+  const enough = ex.history_hours >= 6;
   const tr = $("#st-trend");
   if (!tr.querySelector("#st-trend-line")) {
     tr.innerHTML = `<div class="card-head"><h3 class="card-title" id="st-trend-title"></h3><span class="spacer"></span><span class="card-sub" id="st-proj"></span></div>
@@ -487,7 +547,7 @@ function storage(s, root) {
   $("#st-trend-title").textContent = trendTitle;
   $("#st-growth-title").textContent = t("st.growth", { name });
   $("#st-proj").textContent = ex.disk_full_days != null ? t("st.fullIn", { name, n: num(ex.disk_full_days, 0) }) : t("st.history", { n: num(ex.history_hours || 0, 1) });
-  histChart($("#st-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }) }], { height: 170, fmt: (v) => bytes(v), kind: "bytes", label: trendTitle });
+  histChart($("#st-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }) }], { height: 170, fmt: (v) => bytes(v), kind: "bytes", label: trendTitle, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough });
   const g = $("#st-growth");
   if (!g._done || Date.now() - g._done > 300000) {
     g._done = Date.now();
@@ -519,11 +579,13 @@ function storage(s, root) {
     } else {
       body = stateBox(icon.clock, t("st.dfNotYet"), "");
     }
+    // The prune hint only helps when Docker runs and has something to clean.
+    const reclaimable = df?.status === "ok" && (df.data?.reclaimable || 0) > 0;
     setHTML($("#st-docker"), `
       <div class="card-head"><h3 class="card-title">${esc(t("st.docker"))}</h3><span class="spacer"></span>${dk?.running ? pill("healthy", t(desk ? "st.dockerDesktopOn" : "st.dockerOn")) : pill("neutral", t(desk ? "st.dockerDesktopOff" : "st.dockerOff"))}
-        <button class="btn sm" type="button" data-job="docker_df" data-label="docker system df" aria-label="${esc(t("st.dfBtn"))}" ${dk?.running ? "" : "disabled"}>${icon.refresh} df</button></div>
+        <button class="btn sm" type="button" data-job="docker_df" data-label="${esc(t("job.dockerDf"))}" ${dk?.running ? "" : "disabled"}>${icon.refresh} ${esc(t("st.dfBtn"))}</button></div>
       ${body}
-      <div class="small muted" style="margin-top:10px">${esc(feat("wsl", s) ? t("st.pruneHintVhdx", { name }) : t("st.pruneHint"))}</div>`);
+      ${dk?.running && reclaimable ? `<div class="small muted" style="margin-top:10px">${esc(feat("wsl", s) ? t("st.pruneHintVhdx", { name }) : t("st.pruneHint"))}</div>` : ""}`);
   }
   // A lone card in a two-column row takes the full width.
   $("#st-trend").style.gridColumn = dockerSeen ? "" : "1 / -1";
@@ -539,18 +601,23 @@ function storage(s, root) {
 
   if (hasWin) {
     const sw = st.scan_windows;
-    const cats = (sw?.data?.categories || []).filter((x) => x.bytes > 0).sort((a, b) => b.bytes - a.bytes);
+    // WSL disks and the Recycle Bin use the same numbers as the rest of this page.
+    const live = { wsl_docker: feat("wsl", s) ? st.wsl_host_bytes : null, recycle_bin: st.recycle_bin?.bytes };
+    const cats = (sw?.data?.categories || []).map((x) => ({ ...x, bytes: live[x.key] ?? x.bytes })).filter((x) => x.bytes > 0).sort((a, b) => b.bytes - a.bytes);
     const catTotal = cats.reduce((a, x) => a + x.bytes, 0);
-    const shades = ["var(--s1)", "#4d5348", "var(--s2)", "#727c6b", "var(--s3)", "#a3ab9c", "#bcc3b5", "#d3d8cd", "var(--s4)", "#eceee8"];
+    const label = (x) => x.label || x.name;
     const busy = s.jobs.includes("scan_windows");
     setHTML($("#st-win"), `
-      <div class="card-head"><h3 class="card-title">${esc(t("st.winCats"))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
+      <div class="card-head"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
         ${scanBtn("scan_windows", t("job.scanWin"))}</div>
-      ${cats.length ? `${segbar(cats.map((x, i) => ({ value: x.bytes, color: shades[i % shades.length], label: `${x.name}: ${bytes(x.bytes)}` })), { height: 14 })}
-        <div class="bar-list" style="margin-top:12px">${cats.map((x) => `<div class="row"><span class="lab">${esc(x.name)}</span><span class="val">${bytes(x.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(x.bytes / catTotal) * 100}%"></div></div></div>`).join("")}</div>
-        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.topFolders"))}</span><span class="muted small" style="font-weight:400">${esc(t("st.scanStats", { files: num(sw.data.files, 0), secs: num(sw.data.duration_ms / 1000, 0), denied: sw.data.denied_dirs }))}</span></h4>
-        <div class="table-wrap mid"><table class="t"><tbody>${sw.data.top_folders.slice(0, 25).map((f) => `<tr><td class="mono ellipsis" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>
-        <div class="muted small" style="margin-top:6px">${esc(sw.data.note)}</div>`
+      ${cats.length ? `${segbar(cats.map((x, i) => ({ value: x.bytes, color: SHADES[i % SHADES.length], label: `${label(x)}: ${bytes(x.bytes)}` })), { height: 14 })}
+        <div class="bar-list" style="margin-top:12px">${cats.map((x) => `<div class="row"><span class="lab">${esc(label(x))}</span><span class="val">${bytes(x.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(x.bytes / catTotal) * 100}%"></div></div></div>`).join("")}</div>
+        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.topFolders"))}</span><span class="muted small" style="font-weight:400">${esc(t("st.scanStats", { files: num(sw.data.files, 0), secs: num(sw.data.duration_ms / 1000, 0), denied: num(sw.data.denied_dirs, 0) }))}</span></h4>
+        <div class="table-wrap mid"><table class="t"><tbody>${folderTree(sw.data.top_folders).map((f) => {
+          const short = f.lvl ? f.path.slice(f.path.lastIndexOf("\\") + 1) : f.path;
+          return `<tr><td class="mono ellipsis" title="${esc(f.path)}" style="padding-left:${8 + f.lvl * 16}px">${f.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(short)}</td><td class="num">${bytes(f.bytes)}</td></tr>`;
+        }).join("")}</tbody></table></div>
+        <div class="muted small" style="margin-top:6px">${esc(sw.data.note)} ${esc(t("st.treeNote"))}</div>`
         : `<div class="state">${icon.scan}<div>${esc(t("st.scanExpensive"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
   }
 
@@ -559,43 +626,70 @@ function storage(s, root) {
     const d = sl?.data;
     const label = unixScanLabel(s);
     const busy = s.jobs.includes("scan_unix");
-    const maxCache = Math.max(...(d?.caches || []).map((x) => x.bytes), 1);
+    const MIB1 = 1024 * 1024;
+    // The same disk measured by df: the current distro in WSL, the system volume elsewhere.
+    const cur = feat("wsl", s) ? st.distros.find((x) => x.is_current) : null;
+    const dfUsed = cur ? cur.used_bytes : d?.root === "/" ? c.used : null;
+    const caches = (d?.caches || []).filter((x) => x.bytes >= MIB1);
+    const parents = caches.filter((x) => /\(total\)/.test(x.label));
+    const childOf = (x) => parents.find((p) => p !== x && x.path.startsWith(`${p.path}/`));
+    const ordered = [];
+    for (const x of [...caches].sort((a, b) => b.bytes - a.bytes)) {
+      if (childOf(x)) continue;
+      ordered.push({ ...x, lvl: 0 });
+      if (parents.includes(x)) caches.filter((k) => childOf(k) === x).sort((a, b) => b.bytes - a.bytes).forEach((k) => ordered.push({ ...k, lvl: 1 }));
+    }
+    const maxCache = Math.max(...ordered.map((x) => x.bytes), 1);
+    const clean = s.recommendations.find((r) => r.id === "cache-clean");
     setHTML($("#st-unix"), `
       <div class="card-head"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl))}</span>
         ${scanBtn("scan_unix", t("job.scanUnix", { what: label }))}</div>
       ${d ? `<div class="stat-grid">
-          <div class="stat"><div class="k">${esc(t("st.totalRoot", { path: d.root || "/" }))}</div><div class="v">${bytes(d.total_bytes)}</div></div>
-          ${d.node_modules ? `<div class="stat"><div class="k">${esc(t("st.nodeModules", { n: num(d.node_modules.dirs, 0) }))}</div><div class="v">${bytes(d.node_modules.bytes)}</div></div>` : ""}
-          ${(d.well_known || []).map((wk) => `<div class="stat"><div class="k mono">${esc(wk.path)}</div><div class="v">${bytes(wk.bytes)}</div></div>`).join("")}
+          <div class="stat"><div class="k">${esc(t(feat("guest", s) ? "st.wholeLinux" : "st.wholeDisk", { path: d.root || "/" }))}</div><div class="v">${bytes(d.total_bytes)}</div>
+            ${dfUsed != null ? `<div class="s">${esc(t("st.dfSays", { v: bytes(dfUsed) }))}</div>` : ""}</div>
+          ${d.node_modules?.dirs ? `<div class="stat"><div class="k">${esc(t("st.nodeModules", { n: num(d.node_modules.dirs, 0) }))}</div><div class="v">${bytes(d.node_modules.bytes)}</div><div class="s">${esc(t("st.nodeModulesHint"))}</div></div>` : ""}
+          ${(d.well_known || []).filter((wk) => wk.bytes >= MIB1).map((wk) => `<div class="stat"><div class="k mono">${esc(wk.path)}</div><div class="v">${bytes(wk.bytes)}</div></div>`).join("")}
         </div>
-        <h4 class="sub-head" style="margin-top:14px">${esc(t("st.caches"))}</h4>
-        <div class="bar-list">${(d.caches || []).filter((c2) => c2.bytes > 0).sort((a, b) => b.bytes - a.bytes).map((c2) => `<div class="row"><span class="lab">${esc(c2.label)} <span class="muted mono small">${esc(c2.path)}</span></span><span class="val">${bytes(c2.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(c2.bytes / maxCache) * 100}%"></div></div></div>`).join("")}</div>
+        <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.caches"))}</span>${clean ? `<button class="btn sm" type="button" data-review="${esc(clean.id)}">${esc(t("common.review"))}</button>` : ""}</h4>
+        ${clean ? `<p class="small muted" style="margin:0 0 8px">${esc(t("st.cleanFrees", { v: bytes(clean.est_bytes), tools: (clean.kind?.tools || []).join(", ") }))}</p>` : ""}
+        <div class="bar-list">${ordered.map((c2) => `<div class="row" style="${c2.lvl ? "padding-left:16px" : ""}"><span class="lab">${c2.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(c2.label.replace(/ \(total\)$/, ""))}${/\(total\)/.test(c2.label) ? ` <span class="muted">${esc(t("st.cacheTotal"))}</span>` : ""} <span class="muted mono small">${esc(c2.path)}</span></span><span class="val">${bytes(c2.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(c2.bytes / maxCache) * 100}%"></div></div></div>`).join("")}</div>
         <h4 class="sub-head" style="margin-top:14px">${esc(t("st.homeLargest"))}</h4>
-        <div class="table-wrap mid"><table class="t"><tbody>${(d.home_children || []).slice(0, 15).map((f) => `<tr><td class="mono ellipsis">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>`
+        <div class="table-wrap mid"><table class="t"><tbody>${(d.home_children || []).filter((f) => f.bytes >= MIB1).slice(0, 15).map((f) => `<tr><td class="mono ellipsis">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="state">${icon.scan}<div>${esc(t("st.noResults"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
   }
 
-  // Windows system files, WSL swap and the Storage Cleaner
+  // Windows system files, WSL swap and (when set up) the Storage Cleaner
   if (show($("#st-files"), winHost(s))) {
     const cl = st.cleaner;
-    setHTML($("#st-files"), `
-      <div class="card-head"><h3 class="card-title">${esc(t("st.files"))}</h3><span class="spacer"></span>
-        <button class="btn sm" type="button" data-job="cleaner_report" data-label="${esc(t("job.cleaner"))}">${icon.refresh} ${esc(t("st.cleanerReport"))}</button></div>
-      <div class="grid cols-2">
-        <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.file"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.size"))}</th></tr></thead><tbody>
+    const cleaner = !!s.settings?.cleaner_configured;
+    const files = `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.file"))}</th><th>${esc(t("st.col.status"))}</th><th class="num">${esc(t("st.col.size"))}</th></tr></thead><tbody>
           ${(st.system_files || []).map((f) => `<tr><td class="mono">${esc(f.path)}</td><td></td><td class="num" ${src(t("st.dirEntrySrc"), st.ts)}>${f.bytes != null ? bytes(f.bytes) : naCell()}</td></tr>`).join("")}
-          ${(st.swap_files || []).map((f) => `<tr><td class="mono ellipsis" title="${esc(f.path)}">${esc(f.path.split("\\").slice(-2).join("\\"))}</td><td>${f.in_use ? pill("neutral", t("st.inUse")) : pill("info", t("st.stale"))}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}
+          ${(st.swap_files || []).map((f) => `<tr><td title="${esc(f.path)}">${esc(t("st.swapFile"))}</td><td>${f.in_use ? pill("neutral", t("st.inUse")) : pill("info", t("st.stale"))}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}
           <tr><td>${esc(t("st.recycle"))}</td><td></td><td class="num">${bytes(st.recycle_bin?.bytes)}</td></tr>
-        </tbody></table></div>
+        </tbody></table></div>`;
+    setHTML($("#st-files"), `
+      <div class="card-head"><h3 class="card-title">${esc(t(cleaner ? "st.filesCleaner" : "st.files"))}</h3><span class="spacer"></span>
+        ${cleaner ? `<button class="btn sm" type="button" data-job="cleaner_report" data-label="${esc(t("job.cleaner"))}">${icon.refresh} ${esc(t("st.cleanerReport"))}</button>` : ""}</div>
+      ${cleaner ? `<div class="grid cols-2">${files}
         <div>${cl?.data?.rules ? `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("st.col.rule"))}</th><th>${esc(t("st.col.mode"))}</th><th class="num">${esc(t("st.col.size"))}</th></tr></thead><tbody>
           ${cl.data.rules.filter((r) => r.bytes > 0).map((r) => `<tr><td>${esc(r.id)}${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ""}</td><td><span class="tag">${esc(t(r.mode === "auto" ? "st.modeAuto" : "st.modeApprove"))}</span></td><td class="num">${bytes(r.bytes)}</td></tr>`).join("")}
-          </tbody></table></div><div class="muted small" style="margin-top:6px">${esc(t("st.cleanerMeta", { ago: ago(cl.ts), v: bytes(cl.data.auto_bytes) }))}</div>` : unavailable(cl, "Storage Cleaner")}</div>
-      </div>`);
+          </tbody></table></div><div class="muted small" style="margin-top:6px">${esc(t("st.cleanerMeta", { ago: ago(cl.ts), v: bytes(cl.data.auto_bytes) }))}</div>` : stateBox(icon.clock, t("st.cleanerNotRun"), "")}</div>
+      </div>` : files}`);
   }
   bindGo(root);
 }
 
 // ---------- memory ----------
+/** Plain name for a temperature sensor: ACPI and CPU package zones read "CPU area". */
+function zoneName(zone, i, n) {
+  const cpu = /(_TZ|THM|acpitz|pkg|cpu|core|k10temp|coretemp|tctl|soc)/i.test(zone || "");
+  if (!cpu) return zone || t("hw.sensor");
+  return n > 1 ? t("hw.cpuAreaN", { n: i + 1 }) : t("hw.cpuArea");
+}
+
+/** "normal" / "warm" / "hot" for a CPU temperature. */
+const heat = (c) => t(c >= 90 ? "hw.hot" : c >= 70 ? "hw.warm" : "hw.normal");
+
 function memory(s, root) {
   if (!root.querySelector("#mem-main")) {
     root.innerHTML = `<div class="grid cols-3"><div class="card" id="mem-main"></div><div class="card span-2" id="mem-hist"></div></div>
@@ -610,15 +704,15 @@ function memory(s, root) {
   const vm = feat("vmmem", s);
   const segs = memSegments(s);
   setHTML($("#mem-main"), `
-    <div class="card-head"><h2 class="card-title">${esc(t("mv.who"))}</h2><span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip"))}</div>
-    <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}<div class="gauge-center"><div class="num" ${src(w.source, m.ts)}>${bytesParts(w.in_use, "GiB")[0]}</div><div class="unit">${esc(t("mem.usedOf", { unit: "GiB", total: bytes(w.total) }))}</div></div></div>
+    <div class="card-head"><h2 class="card-title">${esc(t("mv.who"))}</h2><span class="spacer"></span>${infoBtn(t(vm ? "mem.nowTipWsl" : "mem.nowTip", { host }))}</div>
+    <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}<div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${bytesParts(w.in_use, "GiB")[0]}</div><div class="unit">${esc(t("mem.usedOf", { unit: "GiB", total: bytes(w.total) }))}</div></div></div>
     <div style="margin-top:14px">${segbar(segs, { height: 12 })}</div>
     <div class="legend">${segs.map((x) => `<span>${swatch(x.color)}${esc(x.name)} <b>${bytes(x.value)}</b></span>`).join("")}</div>
     ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${t("mv.vmExplain", { src1: src(m.vmmem?.source, m.ts), claimed: esc(bytes(m.derived.vm_claimed)), src2: src(m.wsl?.source, m.ts), real: esc(bytes(m.derived.wsl_real_used)), held: esc(bytes(m.derived.vm_cache_held)) })}</div></div>` : ""}`);
 
   const mh = $("#mem-hist");
   if (!mh.querySelector("#mem-hist-line")) mh.innerHTML = `<div class="card-head"><h3 class="card-title" id="mem-hist-title"></h3></div><div class="chart-box" data-hist id="mem-hist-line"></div>`;
-  const memTitle = t("mv.history", { range: rangeLabel() });
+  const memTitle = vm ? t("mv.historyWsl", { host, range: rangeLabel() }) : t("mv.history", { range: rangeLabel() });
   $("#mem-hist-title").textContent = memTitle;
   if (vm) {
     histChart($("#mem-hist-line"), "vmmem.ws,wsl.mem.used,host.mem.available", [{ key: "vmmem.ws", name: t("mv.vmmemSeries") }, { key: "wsl.mem.used", name: t("mv.wslRealSeries") }, { key: "host.mem.available", name: t("mv.hostAvailSeries", { host }) }], { height: 250, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
@@ -628,40 +722,54 @@ function memory(s, root) {
     histChart($("#mem-hist-line"), series.map((x) => x.key).join(","), series, { height: 250, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
   }
 
-  const stat = (k, v, source, ts) => `<div class="stat"><div class="k">${esc(k)}</div><div class="v" ${src(source, ts)}>${v}</div></div>`;
+  // A stat: label, value, optional plain-language line under it, source on hover.
+  const stat = (k, v, source, ts, sub = "") => `<div class="stat"><div class="k">${esc(k)}</div><div class="v" data-label="${esc(k)}" ${src(source, ts)}>${v}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
   // Windows names the API behind each number; other hosts share one source.
   const ws = (winSrc) => (win ? winSrc : w.source);
-  const memLvl = levelOf(s, ["mem-low", "commit-high"]);
-  setHTML($("#mem-win"), `<div class="card-head"><h3 class="card-title">${esc(host)}</h3><span class="spacer"></span>${pill(memLvl)}</div>
+  const of = (a, b) => `${bytes(a)} <small>${esc(t("common.of", { total: bytes(b) }))}</small>`;
+  setHTML($("#mem-win"), `<div class="card-head"><h3 class="card-title">${esc(host)}</h3><span class="spacer"></span>${reasonPill(s, ["mem-low", "commit-high"])}</div>
     <div class="stat-grid">
       ${stat(t("mv.total"), bytes(w.total), ws("GlobalMemoryStatusEx.ullTotalPhys"), m.ts)}${stat(t("mv.inUse"), bytes(w.in_use), w.source, m.ts)}
       ${stat(t("mv.available"), bytes(w.available), ws("ullAvailPhys"), m.ts)}
-      ${feat("commit", s) ? stat(t("mv.commit"), `${bytes(w.commit_used)} <small>/ ${bytes(w.commit_limit)}</small>`, "ullTotalPageFile − ullAvailPageFile", m.ts) : ""}
+      ${feat("commit", s) ? stat(t("mv.commit"), of(w.commit_used, w.commit_limit), "ullTotalPageFile − ullAvailPageFile (commit)", m.ts, t("mv.commitSub")) : ""}
       ${w.cached != null ? stat(t("mv.cached"), bytes(w.cached), ws("GetPerformanceInfo.SystemCache"), m.ts) : ""}
       ${w.compressed != null ? stat(t("mv.compressed"), bytes(w.compressed), ws("Memory Compression working set"), m.ts) : ""}
-      ${feat("pagefile", s) ? stat("pagefile.sys", `${bytes(w.pagefile_used)} <small>/ ${bytes(w.pagefile_bytes)}</small>`, "PDH \\Paging File(_Total)\\% Usage × pagefile.sys", m.ts) : ""}
-      ${w.swap_total != null ? stat(t("mv.swap"), `${bytes(w.swap_used)} <small>/ ${bytes(w.swap_total)}</small>`, w.source, m.ts) : ""}
+      ${feat("pagefile", s) ? stat(t("mv.pagefile"), of(w.pagefile_used, w.pagefile_bytes), "PDH \\Paging File(_Total)\\% Usage × pagefile.sys", m.ts) : ""}
+      ${w.swap_total != null ? stat(t("mv.swap"), of(w.swap_used, w.swap_total), w.source, m.ts) : ""}
     </div>`);
 
   const l = m.wsl || {};
   const guest = show($("#mem-wsl"), feat("guest", s));
   if (guest) {
-    setHTML($("#mem-wsl"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.wslInside"))}</h3><span class="spacer"></span>${pill(levelOf(s, ["vm-cache", "wsl-swap"]))}</div>
+    // Linux only sees its own limit; say so when Windows has less left than that.
+    const short = l.available != null && w.available != null && l.available > w.available;
+    setHTML($("#mem-wsl"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.wslInside"))}</h3><span class="spacer"></span>${reasonPill(s, ["vm-cache", "wsl-swap"])}</div>
       <div class="stat-grid">
         ${stat(t("mv.effLimit"), bytes(l.total), "/proc/meminfo MemTotal", m.ts)}${stat(t("mv.used"), bytes(l.used), l.source, m.ts)}
-        ${stat("buff/cache", bytes(l.buff_cache), "Buffers + Cached + SReclaimable", m.ts)}${stat(t("mv.available"), bytes(l.available), "MemAvailable", m.ts)}
-        ${stat(t("mv.swap"), `${bytes(l.swap_used)} <small>/ ${bytes(l.swap_total)}</small>`, "SwapTotal − SwapFree", m.ts)}
-        ${vm ? stat(t("mv.vmmemHost"), bytes(m.derived.vm_claimed), m.vmmem?.source, m.ts) : ""}
-      </div>`);
+        ${stat(t("mv.fileCache"), bytes(l.buff_cache), "Buffers + Cached + SReclaimable (buff/cache)", m.ts, vm ? t("mv.fileCacheSub", { v: bytes(m.derived.vm_cache_held) }) : "")}
+        ${stat(t("mv.room"), bytes(l.available), "/proc/meminfo MemAvailable", m.ts)}
+        ${stat(t("mv.swap"), of(l.swap_used, l.swap_total), "SwapTotal − SwapFree", m.ts)}
+        ${vm ? stat(t("mv.vmmemHost", { host }), bytes(m.derived.vm_claimed), m.vmmem?.source, m.ts) : ""}
+      </div>
+      ${short ? `<div class="state" style="margin-top:12px">${icon.info}<div>${esc(t("mv.roomNote", { v: bytes(l.available), host, free: bytes(w.available) }))}</div></div>` : ""}`);
   }
   const cfg = show($("#mem-cfg"), feat("wsl", s));
   if (cfg) {
     const wc = m.wslconfig || {};
     const p = wc.parsed || {};
     const keys = ["memory", "swap", "processors", "autoMemoryReclaim", "sparseVhd"];
+    // What WSL uses when a key is not set, worked out for this machine.
+    const cores = (s.cpu?.cores || []).length;
+    const defaults = {
+      memory: t("mv.def.memory", { v: bytes(w.total / 2) }),
+      swap: t("mv.def.swap", { v: bytes(w.total / 4) }),
+      processors: cores ? t("mv.def.processors", { n: cores }) : t("mv.def.allProcessors"),
+      autoMemoryReclaim: t("mv.def.off"),
+      sparseVhd: t("mv.def.off"),
+    };
     const advice = s.recommendations.filter((r) => r.id.startsWith("wslconfig"));
     setHTML($("#mem-cfg"), `<div class="card-head"><h3 class="card-title">.wslconfig</h3><span class="spacer"></span><span class="card-sub mono ellipsis" title="${esc(wc.path || "")}">${esc(wc.path || "")}</span></div>
-      <div class="table-wrap"><table class="t"><tbody>${keys.map((k) => `<tr><td class="mono">${k}</td><td>${p[k] ? `<b>${esc(p[k])}</b> <span class="tag">[${esc(p[`${k}__section`])}]</span>` : `<span class="muted">${esc(t("mv.notSet"))}</span>`}</td></tr>`).join("")}</tbody></table></div>
+      <div class="table-wrap"><table class="t"><tbody>${keys.map((k) => `<tr><td class="mono">${k}</td><td>${p[k] ? `<b>${esc(p[k])}</b> <span class="tag">[${esc(p[`${k}__section`])}]</span>` : `<span class="muted">${esc(t("mv.notSet", { v: defaults[k] }))}</span>`}</td></tr>`).join("")}</tbody></table></div>
       <div class="small muted" style="margin-top:8px">${t("mv.effRead", { v: esc(bytes(m.wsl_total_effective)) })}${m.wsl_memory_configured ? esc(t("mv.configured", { v: bytes(m.wsl_memory_configured) })) : ""}</div>
       ${advice.map((r) => `<div class="attn info" style="margin-top:10px;flex-wrap:wrap"><span class="ic" aria-hidden="true">${icon.info}</span><span class="txt"><b>${esc(r.title)}</b>${esc(r.summary)} ${esc(r.est_label)}</span><button class="btn sm" type="button" data-review="${esc(r.id)}">${esc(t("common.review"))}</button></div>`).join("")}
       ${s.extras?.history_hours < 24 ? `<div class="muted small" style="margin-top:8px">${esc(t("mv.adviceWait", { n: num(s.extras?.history_hours || 0, 1) }))}</div>` : ""}`);
@@ -672,16 +780,16 @@ function memory(s, root) {
   const cpu = s.cpu;
   const cores = cpu.cores || [];
   const cpuStats = [
-    `<div class="stat"><div class="k">${esc(t("mv.hostTotal", { host }))}</div><div class="v" ${src(cpu.source, cpu.ts)}>${pct(cpu.host_total)}</div></div>`,
-    vm ? `<div class="stat"><div class="k">${esc(t("mv.wslShare"))}</div><div class="v" ${src(t("mv.wslShareSrc"), cpu.ts)}>${pct(cpu.wsl_share)}</div></div>` : "",
-    feat("guest", s) ? `<div class="stat"><div class="k">${esc(t("mv.insideVm"))}</div><div class="v" ${src("/proc/stat", cpu.ts)}>${pct(cpu.linux_inside)}</div></div>` : "",
+    stat(t("mv.hostTotal", { host }), pct(cpu.host_total), cpu.source, cpu.ts, win ? t("mv.hostTotalSub") : ""),
+    vm ? stat(t("mv.wslShare"), pct(cpu.wsl_share), t("mv.wslShareSrc"), cpu.ts) : "",
+    feat("guest", s) ? stat(t("mv.insideVm"), pct(cpu.linux_inside), "/proc/stat", cpu.ts) : "",
   ].filter(Boolean);
+  const temps = cpu.temps || [];
   setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mv.logical", { n: cores.length }))}</span></div>
     <div class="stat-grid">${cpuStats.join("")}</div>
     <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}</span></h4>
     <div class="chart-box" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}" style="display:flex;gap:4px;align-items:flex-end;height:70px;border-bottom:1px solid var(--line)">${cores.map((v, i) => `<div data-tip="CPU ${i}: ${pct(v)}" style="flex:1;max-width:24px;height:${Math.max(2, Math.min(100, v))}%;background:${v > 90 ? "var(--warn)" : "var(--s1)"};border-radius:4px 4px 0 0"></div>`).join("")}</div>
-    <h4 class="sub-head" style="margin-top:14px">${esc(t("mv.temp"))}</h4>
-    <div class="small">${(cpu.temps || []).map((z) => `<span class="tag">${esc(z.zone)}: ${num(z.celsius, 0)} °C</span>`).join(" ") || `<span class="muted">${esc(t("mv.noTemp"))}</span>`}</div>`);
+    ${temps.length ? `<p class="small muted" style="margin:12px 0 0">${t("mv.tempSee", { v: esc(`${num(Math.max(...temps.map((z) => z.celsius)), 0)} °C`), link: `<a href="#/battery">${esc(t("tab.hardware"))}</a>` })}</p>` : ""}`);
   const ch = $("#mem-cpu-hist");
   if (!ch.querySelector("#cpu-line")) ch.innerHTML = `<div class="card-head"><h3 class="card-title" id="cpu-hist-title"></h3></div><div class="chart-box" data-hist id="cpu-line"></div>`;
   const cpuTitle = vm ? t("mv.cpuHistWsl", { host, range: rangeLabel() }) : t("mv.cpuHist", { range: rangeLabel() });
@@ -690,10 +798,14 @@ function memory(s, root) {
   else histChart($("#cpu-line"), "host.cpu", [{ key: "host.cpu", name: t("mv.hostTotal", { host }) }], { height: 200, fmt: (v) => pct(v), kind: "pct", label: cpuTitle });
 
   const g = s.host_procs?.groups || {};
-  const tbl = (rows) => `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(t("mv.col.procs"))}</th><th class="num">${esc(t(win ? "mv.col.mem" : "mv.col.memRss"))}</th><th class="num">${esc(t("mv.col.cpu"))}</th></tr></thead><tbody>
-    ${(rows || []).slice(0, 10).map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.count}</td><td class="num">${bytes(r.private_ws)}</td><td class="num">${pct(r.cpu)}</td></tr>`).join("")}</tbody></table></div>`;
+  const tbl = (rows, other) => `<div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(t("mv.col.procs"))}</th><th class="num">${esc(t(win ? "mv.col.mem" : "mv.col.memRss"))}</th><th class="num">${esc(t("mv.col.cpu"))}</th></tr></thead><tbody>
+    ${(rows || []).slice(0, 10).map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.count}</td><td class="num">${bytes(r.private_ws)}</td><td class="num">${pct(r.cpu)}</td></tr>`).join("")}
+    ${other != null ? `<tr><td class="muted">${esc(t("mv.otherProcs"))}</td><td></td><td></td><td class="num muted">${pct(other)}</td></tr>` : ""}</tbody></table></div>`;
+  // The CPU total includes everything else (other processes, the system, boost scaling).
+  const cpuRows = (g.by_cpu || []).slice(0, 10);
+  const rest = cpu.host_total != null ? cpu.host_total - cpuRows.reduce((a, r) => a + (r.cpu || 0), 0) : null;
   setHTML($("#mem-procs"), `<div class="card-head">${titleLink("processes", t("mv.topProcs", { host }))}<span class="spacer"></span><span class="card-sub">${esc(t("mv.procsGrouped", { n: s.host_procs?.count ?? na() }))}</span></div>
-    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(g.by_memory)}</div><div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(g.by_cpu)}</div></div>`);
+    <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(g.by_memory)}</div><div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(g.by_cpu, rest != null && rest >= 0.5 ? rest : null)}</div></div>`);
   bindGo(root);
 }
 
@@ -715,7 +827,7 @@ async function loadProcesses() {
 
 function processes(s, root) {
   if (!root.querySelector("#pr-card")) {
-    root.innerHTML = `<div class="card" id="pr-card"><div class="toolbar" id="pr-tools"></div><div id="pr-flag"></div><div class="table-wrap tall" id="pr-table"></div></div>`;
+    root.innerHTML = `<div class="card" id="pr-card"><p class="small muted pr-scope" id="pr-scope"></p><div class="toolbar" id="pr-tools"></div><div id="pr-flag"></div><div class="table-wrap tall" id="pr-table"></div></div>`;
   }
   if (!root._bound) {
     root._bound = true;
@@ -734,12 +846,14 @@ function processes(s, root) {
   const running = feat("wsl", s) ? (s.storage.distros || []).filter((d) => d.state === "Running" && d.name !== "docker-desktop") : [];
   const cur = procOpts.distro || s.distro;
   const note = procData?.snapshot ? t("pr.snapshot") : t("pr.live");
+  // Say whose processes these are; the picker only shows with a choice to make.
+  setHTML($("#pr-scope"), esc(feat("guest", s) ? t("pr.scopeWsl", { distro: cur || "WSL", host: hostName(s) }) : t("pr.scope", { host: hostName(s) })));
   setHTML($("#pr-tools"), `
-    ${running.length ? `<div class="seg" role="group" aria-label="${esc(t("pr.distro"))}">${running.map((d) => `<button type="button" data-distro="${esc(d.name)}" aria-pressed="${d.name === cur}">${esc(d.name)}</button>`).join("")}</div>` : ""}
-    <input class="input" id="pr-q" type="search" placeholder="${esc(t("pr.search"))}" aria-label="${esc(t("pr.search"))}" value="${esc(procOpts.q)}">
+    ${running.length > 1 ? `<div class="seg" role="group" aria-label="${esc(t("pr.distro"))}">${running.map((d) => `<button type="button" data-distro="${esc(d.name)}" aria-pressed="${d.name === cur}">${esc(d.name)}</button>`).join("")}</div>` : ""}
+    <input class="input" id="pr-q" type="search" placeholder="${esc(t("pr.search"))}" aria-label="${esc(t("pr.searchLabel"))}" value="${esc(procOpts.q)}">
     <div class="seg" role="group" aria-label="${esc(t("pr.view"))}"><button type="button" data-group="0" aria-pressed="${!procOpts.group}">${esc(t("pr.perProc"))}</button><button type="button" data-group="1" aria-pressed="${procOpts.group}">${esc(t("pr.perApp"))}</button></div>
-    <button class="btn sm" type="button" data-flagged aria-pressed="${procOpts.flagged}" aria-label="${esc(t("pr.flagFilter"))}">${icon.watch} ${esc(t(procOpts.flagged ? "pr.all" : "pr.onlyFlagged"))}</button>
-    <span class="spacer"></span><span class="muted small">${esc(t("pr.count", { n: procData?.count ?? na() }) + note)}</span>`);
+    <button class="btn sm toggle" type="button" data-flagged aria-pressed="${procOpts.flagged}">${procOpts.flagged ? icon.check : icon.watch} ${esc(t("pr.onlyFlagged"))}</button>
+    <span class="spacer"></span><span class="muted small">${esc(t("pr.count", { n: procData?.count != null ? num(procData.count, 0) : na() }) + note)}</span>`);
   drawTable(s);
 }
 
@@ -752,12 +866,21 @@ function drawTable(s) {
   let rows = procData.rows.filter((r) => !q || `${r.name} ${r.user} ${r.cmd} ${r.pid}`.toLowerCase().includes(q));
   if (procOpts.flagged) rows = rows.filter((r) => r.flags?.length);
   const flagged = procData.rows.filter((r) => r.flags?.length);
-  setHTML($("#pr-flag"), flagged.length ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `${esc(r.name)} (${r.pid}): ${esc(r.flags.map(flagLabel).join(", "))}`).join(" · ")}</span></div>` : "");
+  const anyFlag = flagged.length > 0;
+  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `${esc(r.name)} (${r.pid}): ${esc(r.flags.map(flagLabel).join(", "))}`).join(" · ")}</span></div>` : "");
+  if (!rows.length) {
+    return setHTML(el, stateBox(procOpts.flagged ? icon.healthy : icon.info, t(procOpts.flagged ? "pr.noneFlagged" : "pr.noMatch"), procOpts.flagged ? t("pr.flagsExplain") : ""));
+  }
   const key = procOpts.sort, dir = procOpts.dir;
-  const th = (k, l, n) => {
+  const th = (k, l, n, tip = "") => {
     const sorted = key === k ? (dir > 0 ? "ascending" : "descending") : "none";
-    return `<th class="sortable ${n ? "num" : ""}" aria-sort="${sorted}"><button type="button" data-sort="${k}" aria-label="${esc(t("pr.sortBy", { col: l }))}">${esc(l)}${key === k ? (dir > 0 ? " ↑" : " ↓") : ""}</button></th>`;
+    return `<th class="sortable ${n ? "num" : ""}" aria-sort="${sorted}"${tip ? ` title="${esc(tip)}"` : ""}><button type="button" data-sort="${k}" aria-label="${esc(t("pr.sortBy", { col: l }))}">${esc(l)}${key === k ? (dir > 0 ? " ↑" : " ↓") : ""}</button></th>`;
   };
+  // What "% memory" is relative to: the WSL VM's memory, or the machine's RAM.
+  const guest = feat("guest", s);
+  const memPct = guest ? t("pr.col.memPctWsl", { total: bytes(s.memory?.wsl?.total) }) : t("pr.col.memPct");
+  const flagsTh = anyFlag ? `<th title="${esc(t("pr.flagsExplain"))}">${esc(t("pr.col.flags"))}</th>` : "";
+  const cmp = (a, b) => dir * ((a[key] ?? 0) > (b[key] ?? 0) ? 1 : (a[key] ?? 0) < (b[key] ?? 0) ? -1 : 0);
   if (procOpts.group) {
     const g = new Map();
     for (const r of rows) {
@@ -765,26 +888,35 @@ function drawTable(s) {
       x.count++; x.cpu += r.cpu; x.rss += r.rss; x.mem_pct += r.mem_pct; x.users.add(r.user); x.flags += r.flags?.length ? 1 : 0;
       g.set(r.name, x);
     }
-    const list = [...g.values()].sort((a, b) => dir * ((a[key] ?? 0) > (b[key] ?? 0) ? 1 : (a[key] ?? 0) < (b[key] ?? 0) ? -1 : 0));
-    return setHTML(el, `<table class="t"><thead><tr>${th("name", t("pr.col.app"))}${th("count", t("pr.col.procs"), 1)}<th>${esc(t("pr.col.user"))}</th>${th("cpu", t("pr.col.cpu"), 1)}${th("mem_pct", t("pr.col.mem"), 1)}${th("rss", t("pr.col.rss"), 1)}<th>${esc(t("pr.col.flags"))}</th></tr></thead><tbody>
-      ${list.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="num">${x.count}</td><td>${esc([...x.users].join(", "))}</td><td class="num">${num(x.cpu, 1)}</td><td class="num">${num(x.mem_pct, 1)}</td><td class="num">${bytes(x.rss)}</td><td>${x.flags ? pill("watch", `${x.flags}`) : ""}</td></tr>`).join("")}</tbody></table>`);
+    const list = [...g.values()].sort(cmp);
+    return setHTML(el, `<table class="t"><thead><tr>${th("name", t("pr.col.app"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}${th("count", t("pr.col.procs"), 1)}<th>${esc(t("pr.col.user"))}</th>${flagsTh}</tr></thead><tbody>
+      ${list.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="num">${num(x.cpu, 1)}</td><td class="num">${bytes(x.rss)}</td><td class="num">${num(x.mem_pct, 1)}</td><td class="num">${x.count}</td><td>${esc([...x.users].join(", "))}</td>${anyFlag ? `<td>${x.flags ? pill("watch", `${x.flags}`) : ""}</td>` : ""}</tr>`).join("")}</tbody></table>`);
   }
-  rows = [...rows].sort((a, b) => dir * ((a[key] ?? 0) > (b[key] ?? 0) ? 1 : (a[key] ?? 0) < (b[key] ?? 0) ? -1 : 0));
+  rows = [...rows].sort(cmp);
   const shown = rows.slice(0, 400);
   // One scale per column: CPU 0-100 % (or above, with several cores), memory up to the column max.
   const cpuMax = Math.max(100, ...shown.flatMap((r) => r.spark_cpu || [0]));
   const rssMax = Math.max(1, ...shown.flatMap((r) => r.spark_rss || [0]));
-  setHTML(el, `<table class="t"><thead><tr>${th("pid", t("pr.col.pid"), 1)}${th("name", t("pr.col.name"))}${th("user", t("pr.col.user"))}<th>${esc(t("pr.col.cmd"))}</th>${th("cpu", t("pr.col.cpu"), 1)}${th("mem_pct", t("pr.col.mem"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th><th>${esc(t("pr.col.flags"))}</th></tr></thead><tbody>
-    ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td class="num mono">${r.pid}</td><td><b>${esc(r.name)}</b>${r.state === "Z" ? " " + pill("watch", t("flag.zombie")) : ""}</td><td>${esc(r.user)}</td>
-      <td class="mono ellipsis" title="${esc(r.cmd)}" style="max-width:min(320px,50vw)">${esc(r.cmd)}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${num(r.mem_pct, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${duration(r.uptime_s)}</td>
-      <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax }) : ""}</td><td>${(r.flags || []).map((f) => pill("watch", flagLabel(f))).join(" ")}</td></tr>`).join("")}</tbody></table>`);
+  // Name, CPU and memory first, so they stay on screen on a phone.
+  setHTML(el, `<table class="t"><thead><tr>${th("name", t("pr.col.name"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th>${th("pid", t("pr.col.pid"), 1)}${th("user", t("pr.col.user"))}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cmd"))}</th>${flagsTh}</tr></thead><tbody>
+    ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td><b>${esc(r.name)}</b>${r.state === "Z" ? " " + pill("watch", t("flag.zombie")) : ""}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${num(r.mem_pct, 1)}</td>
+      <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax }) : ""}</td>
+      <td class="num mono">${r.pid}</td><td>${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
+      <td class="mono ellipsis" title="${esc(r.cmd)}" style="max-width:min(320px,50vw)">${esc(r.cmd)}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => pill("watch", flagLabel(f))).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
 }
 
 function flagLabel(f) {
   return ["zombie", "mem_rising", "cpu_high"].includes(f) ? t(`flag.${f}`) : f;
 }
 
-// ---------- battery & hardware ----------
+// ---------- hardware (battery, disks, temperature) ----------
+/** Battery chemistry codes from the firmware, in words. */
+function chemistry(code) {
+  const c = (code || "").toUpperCase().replace(/[^A-Z]/g, "");
+  const key = { LIP: "lipo", LIPO: "lipo", LION: "lion", LI: "lion", LIION: "lion", NIMH: "nimh", NICD: "nicd", PBAC: "pbac", NIZN: "nizn", RAM: "ram" }[c];
+  return key ? t(`bt.chem.${key}`) : code;
+}
+
 function battery(s, root) {
   if (!root.querySelector("#bt-main")) {
     root.innerHTML = `<div class="grid cols-3"><div class="card" id="bt-main"></div><div class="card span-2" id="bt-hist"></div></div>
@@ -802,24 +934,28 @@ function battery(s, root) {
       const h = (bat.full_mwh / bat.design_mwh) * 100;
       const st = bat.status || {};
       const rate = st.rate_mw;
-      const state = st.charging ? t("bt.charging") : st.discharging ? t("bt.discharging") : b.ac_online ? t("bt.plugged") : t("bt.onBattery");
+      // "Charging" at 0 W is the same as plugged in and holding.
+      const charging = st.charging && rate !== 0;
+      const holding = b.ac_online && !charging && !st.discharging && (b.percent ?? 100) < 100;
+      const state = charging ? t("bt.charging") : st.discharging ? t("bt.discharging") : b.ac_online ? t("bt.plugged") : t("bt.onBattery");
       const remain = st.discharging && rate < 0 ? (st.capacity_mwh / -rate) * 3600 : b.life_time_s;
       // The pill speaks about charge, so it takes the charge alert's level;
       // the health bar takes the health level from the same thresholds as its alert.
       const chargeLvl = levelOf(s, ["battery-low"]);
       const healthLvl = levelClass(s.health.find((x) => x.key === "battery")?.level || "healthy");
+      const type = [chemistry(bat.chemistry), bat.name ? t("bt.model", { v: bat.name }) : ""].filter(Boolean).join(" · ");
       setHTML($("#bt-main"), `<div class="card-head"><h2 class="card-title">${esc(t("bt.battery"))}</h2><span class="spacer"></span>${b.percent != null ? pill(chargeLvl, t("bt.chargePill", { v: num(b.percent, 0) })) : ""}</div>
         ${big(num(h, 1), t("bt.healthUnit"), win ? "FullChargedCapacity / DesignedCapacity (IOCTL_BATTERY_QUERY_INFORMATION)" : `full / design (${s.battery.source || ""})`, s.battery.ts)}
         <div class="hbar-track" style="margin:8px 0 14px" aria-hidden="true"><div class="hbar-fill ${healthLvl === "info" ? "healthy" : healthLvl}" style="width:${Math.min(100, h)}%"></div><div class="hbar-target" style="left:calc(${s.thresholds.targets.battery_health_pct}% - 1px)"></div></div>
         <div class="stat-grid">
           <div class="stat"><div class="k">${esc(t("bt.design"))}</div><div class="v" ${src(bat.design_source, s.battery.ts)}>${num(bat.design_mwh / 1000, 1)} <small>Wh</small></div></div>
           <div class="stat"><div class="k">${esc(t("bt.fullNow"))}</div><div class="v">${num(bat.full_mwh / 1000, 1)} <small>Wh</small></div></div>
-          <div class="stat"><div class="k">${esc(t("bt.cycles"))}</div><div class="v">${bat.cycle_count ?? naCell()}</div></div>
+          <div class="stat"><div class="k">${esc(t("bt.cycles"))}</div><div class="v">${bat.cycle_count != null ? num(bat.cycle_count, 0) : naCell()}</div></div>
           <div class="stat"><div class="k">${esc(t("bt.charged"))}</div><div class="v" ${src(win ? "GetSystemPowerStatus" : s.battery.source, s.battery.ts)}>${b.percent != null ? `${num(b.percent, 0)}<small>%</small>` : naCell()}</div></div>
-          <div class="stat"><div class="k">${esc(t("bt.status"))}</div><div class="v" style="font-size:14px">${esc(state)}</div></div>
+          <div class="stat"><div class="k">${esc(t("bt.status"))}</div><div class="v" style="font-size:14px">${esc(state)}</div>${holding ? `<div class="s">${esc(t("bt.holdingNote"))}</div>` : ""}</div>
           <div class="stat"><div class="k">${esc(t("bt.rate"))}</div><div class="v" ${src(t("bt.rateSrc"), s.battery.ts)}>${rate != null ? `${num(rate / 1000, 1)} <small>W</small>` : naCell()}</div></div>
           <div class="stat"><div class="k">${esc(t("bt.remaining"))}</div><div class="v">${remain ? duration(remain) : naCell()}</div></div>
-          <div class="stat"><div class="k">${esc(t("bt.chem"))}</div><div class="v" style="font-size:14px">${esc([bat.chemistry, bat.name].filter(Boolean).join(" · ") || na())}</div></div>
+          <div class="stat"><div class="k">${esc(t("bt.chem"))}</div><div class="v" style="font-size:14px">${esc(type || na())}</div></div>
         </div>`);
     }
     const bh = $("#bt-hist");
@@ -832,11 +968,14 @@ function battery(s, root) {
     const cTitle = t("bt.chargeTitle", { range: rangeLabel() });
     $("#bt-line-title").textContent = hTitle;
     $("#bt-line2-title").textContent = cTitle;
-    histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: 140, fmt: (v) => pct(v), kind: "pct", label: hTitle });
-    histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: 140, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle });
+    histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: 140, fmt: (v) => pct(v), kind: "pct", label: hTitle, emptyText: t("chart.collectingBattery") });
+    histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: 140, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle, emptyText: t("chart.collectingBattery") });
   }
   const dh = s.disk_health;
   const disks = dh?.data?.disks || [];
+  const TIB = 1024 ** 4;
+  const tib = (v) => `${num(v / TIB, 1)} <small>TiB</small>`;
+  const hstat = (k, v, sub = "", source = "") => `<div class="stat"><div class="k">${esc(k)}</div><div class="v" ${source ? src(source, dh.ts) : ""}>${v}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
   setHTML($("#hw-ssd"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.disks"))}</h3><span class="spacer"></span><span class="card-sub">${esc(dh?.ts ? t("hw.checked", { ago: ago(dh.ts) }) : t("hw.notChecked"))}</span>
       <button class="btn sm" type="button" data-job="disk_health" data-label="${esc(t("job.ssd"))}">${icon.refresh} ${esc(t("hw.check"))}</button></div>
     ${disks.length ? disks.map((d) => {
@@ -844,21 +983,22 @@ function battery(s, root) {
       const tp = d.temperature || {};
       return `<div style="margin-bottom:14px"><h4 class="sub-head"><span>${esc(d.device?.model || `Disk ${d.index}`)} <span class="tag">${esc(d.device?.bus || "")}</span></span>${h.available ? ssdPill(s, h) : ""}</h4>
         ${h.available ? `<div class="stat-grid">
-          <div class="stat"><div class="k">${esc(t("hw.wear"))}</div><div class="v" ${src("NVMe health log byte 5", dh.ts)}>${h.percentage_used}<small>%</small></div></div>
-          <div class="stat"><div class="k">${esc(t("hw.temp"))}</div><div class="v">${h.temperature_c}<small> °C</small></div></div>
-          <div class="stat"><div class="k">${esc(t("hw.spare"))}</div><div class="v">${h.available_spare_pct}<small>%</small></div></div>
-          <div class="stat"><div class="k">${esc(t("hw.hours"))}</div><div class="v">${num(h.power_on_hours, 0)}</div></div>
-          <div class="stat"><div class="k">${esc(t("hw.written"))}</div><div class="v">${num(h.data_written_bytes / 1e12, 1)} <small>TB</small></div></div>
-          <div class="stat"><div class="k">${esc(t("hw.read"))}</div><div class="v">${num(h.data_read_bytes / 1e12, 1)} <small>TB</small></div></div>
-          <div class="stat"><div class="k">${esc(t("hw.unsafe"))}</div><div class="v">${h.unsafe_shutdowns}</div></div>
-          <div class="stat"><div class="k">${esc(t("hw.mediaErr"))}</div><div class="v">${h.media_errors}</div></div>
+          ${hstat(t("hw.wear"), `${h.percentage_used}<small>%</small>`, t("hw.wearSub"), "NVMe health log: Percentage Used")}
+          ${hstat(t("hw.temp"), `${h.temperature_c}<small> °C</small>`)}
+          ${hstat(t("hw.spare"), `${h.available_spare_pct}<small>%</small>`, t("hw.spareSub"), "NVMe health log: Available Spare")}
+          ${hstat(t("hw.hours"), num(h.power_on_hours, 0))}
+          ${hstat(t("hw.written"), tib(h.data_written_bytes))}
+          ${hstat(t("hw.read"), tib(h.data_read_bytes))}
+          ${hstat(t("hw.unsafe"), num(h.unsafe_shutdowns, 0), t(h.media_errors ? "hw.unsafeSub" : "hw.unsafeSubOk"), "NVMe health log: Unsafe Shutdowns")}
+          ${hstat(t("hw.mediaErr"), num(h.media_errors, 0), t(h.media_errors ? "hw.mediaErrSub" : "hw.mediaErrOk"))}
         </div>` : `<div class="muted small">${esc(t(h.needs_admin ? "hw.needsAdmin" : "hw.unsupported"))}${tp.available ? esc(t("hw.tempSuffix", { v: tp.celsius })) : ""}</div>`}</div>`;
     }).join("") : unavailable(dh, t("hw.diskHealth"))}`);
   const cpu = s.cpu;
+  const temps = cpu.temps || [];
   const tempTitle = t("hw.tempTitle", { range: rangeLabel() });
   setHTML($("#hw-temp"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.tempLoad"))}</h3><span class="spacer"></span></div>
     <div class="stat-grid">
-      ${(cpu.temps || []).map((z) => `<div class="stat"><div class="k">${esc(t("hw.zone", { z: z.zone }))}</div><div class="v" ${src(win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
+      ${temps.map((z, i) => `<div class="stat"><div class="k">${esc(zoneName(z.zone, i, temps.length))}</div><div class="v" data-label="${esc(zoneName(z.zone, i, temps.length))}" ${src(`${win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source}: ${z.zone}`, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div><div class="s">${esc(t("hw.heatSub", { state: heat(z.celsius) }))}</div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
       <div class="stat"><div class="k">${esc(t("hw.cpuHost", { host: hostName(s) }))}</div><div class="v">${pct(cpu.host_total)}</div></div>
       ${feat("vmmem", s) ? `<div class="stat"><div class="k">${esc(t("hw.wslShare"))}</div><div class="v">${pct(cpu.wsl_share)}</div></div>` : ""}
     </div>
@@ -875,37 +1015,47 @@ function ssdPill(s, h) {
   return lvl === "healthy" ? pill("healthy", t("hw.smartOk")) : pill(lvl);
 }
 
-// ---------- actions ----------
+// ---------- suggested fixes ----------
 const RUN_LEVEL = { done: "healthy", failed: "critical", cancelled: "neutral", reverted: "neutral", pending: "watch", running: "watch", external: "watch" };
 
 function actions(s, root) {
   if (!root.querySelector("#ac-list")) root.innerHTML = `<div class="card" id="ac-list"></div><div class="card section-gap" id="ac-runs"></div>`;
   const recs = s.recommendations;
-  setHTML($("#ac-list"), `<div class="card-head"><h2 class="card-title">${esc(t("ac.title"))}</h2><span class="spacer"></span><span class="card-sub">${esc(t("ac.sub"))}</span></div>
+  // The page title already says "Suggested fixes"; the card keeps it for screen readers.
+  setHTML($("#ac-list"), `<div class="card-head"><h2 class="sr-only">${esc(t("ac.title"))}</h2><span class="card-sub">${esc(t("ac.sub"))}</span></div>
     ${recs.map((r, i) => `<article class="approval ${i === 0 && r.available ? "top" : ""}">
       <div class="approval-head"><div class="thumb" aria-hidden="true">${planIcon(r)}</div>
-        <div class="grow"><h3 class="title" style="margin:0">${esc(r.title)}</h3><div class="small muted">${esc(r.summary)}</div>
-          <div class="tags" style="margin-top:6px"><span class="tag">${esc(r.est_label)}</span>${r.needs_admin ? pill("watch", t("ap.adminTag")) : ""}${r.needs_wsl_shutdown ? pill("critical", t("ap.stopsWsl")) : ""}${pill(riskClass(r.risk), riskLabel(r.risk))}${r.reversible ? `<span class="tag">${esc(t("ac.reversible"))}</span>` : ""}${r.manual ? `<span class="tag">${esc(t("ac.manual"))}</span>` : ""}</div>
-          ${!r.available ? `<div class="small muted" style="margin-top:6px;display:flex;gap:6px">${icon.info}<span>${esc(r.unavailable_reason || t("review.unavailable"))}</span></div>` : ""}</div>
-        <button class="btn ${r.available ? "dark" : ""} sm" type="button" data-review="${esc(r.id)}">${esc(t("common.review"))}</button></div></article>`).join("") || stateBox(icon.healthy, t("ac.noneAvail"), "")}`);
+        <div class="grow"><h3 class="title" style="margin:0">${esc(r.title)}</h3><div class="small muted">${esc(r.summary)}</div>${warnLine(r)}
+          <div class="tags" style="margin-top:6px"><span class="tag">${esc(r.est_label)}</span>${r.manual ? `<span class="tag">${esc(t("ac.manual"))}</span>` : ""}${r.needs_admin ? pill("watch", t("ap.adminTag")) : ""}${r.needs_wsl_shutdown ? pill("critical", t("ap.stopsWsl")) : ""}${pill(riskClass(r.risk), riskLabel(r.risk))}<span class="tag">${esc(t(r.reversible ? "ac.reversible" : "ac.irreversible"))}</span></div>
+          ${!r.available && !r.manual ? `<div class="small muted" style="margin-top:6px;display:flex;gap:6px">${icon.info}<span>${esc(r.unavailable_reason || t("review.unavailable"))}</span></div>` : ""}</div>
+        <button class="btn ${r.available || r.manual ? "dark" : ""} sm" type="button" data-review="${esc(r.id)}">${esc(t(r.manual ? "ac.howTo" : "common.review"))}</button></div></article>`).join("") || stateBox(icon.healthy, t("ac.noneAvail"), "")}`);
   const runs = s.runs;
   const stLbl = (st) => (RUN_LEVEL[st] ? t(`run.${st}`) : st);
   setHTML($("#ac-runs"), `<div class="card-head"><h3 class="card-title">${esc(t("ac.runs"))}</h3><span class="spacer"></span></div>
-    <div class="table-wrap"><table class="t"><thead><tr><th>#</th><th>${esc(t("ac.col.time"))}</th><th>${esc(t("ac.col.action"))}</th><th>${esc(t("ac.col.status"))}</th><th>${esc(t("ac.col.result"))}</th><th><span class="sr-only">${esc(t("btn.undo"))}</span></th></tr></thead><tbody>
-    ${runs.map((r) => `<tr><td class="mono">${r.id}</td><td class="muted" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td>${esc(r.title)}</td><td>${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
+    <div class="table-wrap"><table class="t"><thead><tr><th>${esc(t("ac.col.time"))}</th><th>${esc(t("ac.col.action"))}</th><th>${esc(t("ac.col.status"))}</th><th>${esc(t("ac.col.result"))}</th><th>${esc(t("ac.col.undo"))}</th></tr></thead><tbody>
+    ${runs.map((r) => `<tr><td class="muted" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td>${esc(r.title)}</td><td>${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
       <td class="small ellipsis" title="${esc(r.result || "")}">${esc(r.result || "")}</td>
-      <td>${r.status === "pending" || (r.status === "done" && r.has_backup) ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
+      <td>${r.status === "pending" ? `<button class="btn sm" type="button" data-undo="${r.id}" data-cancel="1">${icon.close} ${esc(t("btn.cancel"))}</button>`
+        : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
   bindGo(root);
 }
 
 // ---------- log ----------
+const openEvents = new Set();
+
 function log(s, root) {
   if (!root.querySelector("#lg")) {
     root.innerHTML = `<div class="card" id="lg"><div class="toolbar" id="lg-tools"></div><div id="lg-table" class="table-wrap"></div></div>`;
   }
   if (!root._bound) {
     root._bound = true;
-    root.addEventListener("click", (e) => { const b = e.target.closest("[data-lf]"); if (b) { logFilter = b.dataset.lf; log(app.state, root); root.querySelector(`[data-lf="${logFilter}"]`)?.focus(); } });
+    root.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-lf]");
+      if (b) { logFilter = b.dataset.lf; log(app.state, root); root.querySelector(`[data-lf="${logFilter}"]`)?.focus(); }
+      // A detail cell opens to show the whole text.
+      const d = e.target.closest("[data-ev]");
+      if (d) { const id = d.dataset.ev; openEvents.has(id) ? openEvents.delete(id) : openEvents.add(id); log(app.state, root); }
+    });
   }
   const filters = ["all", "alert", "action", "scan", "system"];
   setHTML($("#lg-tools"), `<div class="seg" role="group" aria-label="${esc(t("lg.filter"))}">${filters.map((k) => `<button type="button" data-lf="${k}" aria-pressed="${logFilter === k}">${esc(t(`lg.${k}`))}</button>`).join("")}</div><span class="muted small">${esc(t("lg.meta"))}</span>`);
@@ -915,6 +1065,12 @@ function log(s, root) {
   }
   const all = log._events || s.events;
   const ev = all.filter((e) => logFilter === "all" || e.kind === logFilter);
+  const detail = (e) => {
+    if (!e.detail) return "";
+    const id = String(e.id);
+    const open = openEvents.has(id);
+    return `<button type="button" class="cell-btn ${open ? "open" : "ellipsis"}" data-ev="${esc(id)}" aria-expanded="${open}" title="${esc(open ? "" : e.detail)}">${esc(e.detail)}</button>`;
+  };
   setHTML($("#lg-table"), `<table class="t"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
-    ${ev.map((e) => `<tr><td class="muted" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td>${esc(kindLabel(e.kind))}</td><td>${pill(e.level)}</td><td><b>${esc(e.title)}</b></td><td class="small ellipsis" title="${esc(e.detail || "")}">${esc(e.detail || "")}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
+    ${ev.map((e) => `<tr><td class="muted" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td>${esc(kindLabel(e.kind))}</td><td>${pill(e.level)}</td><td><b>${esc(e.title)}</b></td><td class="small">${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
 }
