@@ -1,0 +1,62 @@
+name: Screenshots
+
+# Manual only: runs Command Kestrel on real Linux, macOS and Windows runners and
+# photographs every page for the README gallery (artifact "screenshots-<os>").
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  shoot:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux, scan: scan_unix }
+          - { os: macos-latest, name: macos, scan: scan_unix }
+          - { os: windows-latest, name: windows, scan: scan_windows }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/screenshots-requirements.txt
+      - name: Build
+        run: cargo build --release -p kestrel
+      - name: Start the dashboard (English, temporary database)
+        run: |
+          mkdir -p "$RUNNER_TEMP/k"
+          printf '[server]\nport = 8796\n[ui]\nlanguage = "en"\n[paths]\ndb = "%s"\n' "$(echo "$RUNNER_TEMP/k/k.db" | sed 's|\\|/|g')" > "$RUNNER_TEMP/k/config.toml"
+          KESTREL_CONFIG="$RUNNER_TEMP/k/config.toml" nohup target/release/kestrel serve > "$RUNNER_TEMP/k/serve.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8796/api/health && break; sleep 2; done
+      - name: Fill history and run the folder scan
+        run: |
+          curl -s -X POST -H 'X-Kestrel: 1' http://127.0.0.1:8796/api/jobs/${{ matrix.scan }}
+          curl -s -X POST -H 'X-Kestrel: 1' http://127.0.0.1:8796/api/jobs/disk_health
+          sleep 120
+      - name: Screenshots
+        run: |
+          pip install -r scripts/screenshots-requirements.txt
+          python -m playwright install --with-deps chromium
+          python scripts/screenshots.py --url http://127.0.0.1:8796 --name ${{ matrix.name }} --out shots
+      - if: always()
+        run: cat "$RUNNER_TEMP/k/serve.log" | tail -20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.name }}
+          path: shots/*.jpg

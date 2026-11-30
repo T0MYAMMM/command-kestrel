@@ -49,6 +49,6 @@ measure:
 # One-time toolchain setup for cross-compiling Windows binaries (user space only).
 setup-tools:
 	python3 -m venv .devtools
-	.devtools/bin/pip install ziglang
+	.devtools/bin/python -m pip install ziglang
 	rustup target add $(WIN_TARGET)
 	cargo install cargo-zigbuild
