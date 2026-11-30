@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="" width="56">
+
 # Command Kestrel
 
 A lightweight local dashboard for one machine, served at
