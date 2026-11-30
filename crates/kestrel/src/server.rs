@@ -106,10 +106,10 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
             .map(|k| json!({"keys": k}))
             .map_err(|e| (500, e)),
         (Method::Get, "/api/events") => {
-            let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50);
+            let eq = event_query(&q);
             ctx.db
-                .events(limit)
-                .map(|e| json!({"events": e}))
+                .events_page(&eq)
+                .map(|(e, total)| json!({"events": e, "total": total, "offset": eq.offset, "limit": eq.limit}))
                 .map_err(|e| (500, e))
         }
         (Method::Get, "/api/actions") => Ok(actions_json(ctx)),
@@ -264,7 +264,7 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "extras": ex,
         "recommendations": plans,
         "reclaim_estimate": actions::total_estimate(&plans),
-        "runs": ctx.db.runs(10).unwrap_or_default(),
+        "runs": runs_named(ctx, 10, &plans),
         "events": ctx.db.events(25).unwrap_or_default(),
         "maintenance": maintenance_json(ctx),
         "thresholds": {
@@ -313,7 +313,26 @@ fn maintenance_json(ctx: &Ctx) -> Value {
 fn actions_json(ctx: &Ctx) -> Value {
     let (an, ex) = current_analysis(ctx);
     let st = ctx.state.read().map(|s| s.clone()).unwrap_or_default();
-    json!({"recommendations": actions::catalog(&st, &an, &ex, &ctx.cfg, ctx.mode), "runs": ctx.db.runs(30).unwrap_or_default()})
+    let plans = actions::catalog(&st, &an, &ex, &ctx.cfg, ctx.mode);
+    json!({"runs": runs_named(ctx, 30, &plans), "recommendations": plans})
+}
+
+/// Fix history with each fix named in the current language: the plan's title
+/// when it is still in the catalog, else a known old title, else as stored.
+fn runs_named(ctx: &Ctx, limit: u32, plans: &[actions::Plan]) -> Vec<Value> {
+    let mut runs = ctx.db.runs(limit).unwrap_or_default();
+    for r in &mut runs {
+        let id = r["action_id"].as_str().unwrap_or("");
+        let name = plans
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.title.clone())
+            .or_else(|| crate::events::old_text(r["title"].as_str().unwrap_or("")));
+        if let Some(n) = name {
+            r["title"] = Value::String(n);
+        }
+    }
+    runs
 }
 
 fn run_action(ctx: &Ctx, body: &str) -> Result<Value, (u16, String)> {
@@ -401,6 +420,23 @@ fn processes(
     v["distro"] = json!(distro);
     v["available"] = json!(true);
     Ok(v)
+}
+
+/// `GET /api/events` parameters: `from`, `to` (unix ms), `kind`, `offset`,
+/// `limit` (default 50, at most 1000). Unknown or empty values mean "no filter".
+fn event_query(q: &std::collections::HashMap<String, String>) -> crate::db::EventQuery {
+    let num = |k: &str| q.get(k).and_then(|v| v.parse::<u64>().ok());
+    let kind = q
+        .get("kind")
+        .filter(|k| ["alert", "action", "scan", "system"].contains(&k.as_str()))
+        .cloned();
+    crate::db::EventQuery {
+        from: num("from"),
+        to: num("to"),
+        kind,
+        offset: num("offset").unwrap_or(0).min(u32::MAX as u64) as u32,
+        limit: num("limit").unwrap_or(50).clamp(1, 1000) as u32,
+    }
 }
 
 fn history(
@@ -511,6 +547,23 @@ mod tests {
         assert_eq!(q["key"], "vol.C.free,host.cpu");
         assert_eq!(q["range"], "7d");
         assert!(q.contains_key("x"));
+    }
+
+    #[test]
+    fn event_query_params() {
+        let q = event_query(&parse_query(
+            "from=100&to=200&kind=alert&offset=50&limit=5000",
+        ));
+        assert_eq!(q.from, Some(100));
+        assert_eq!(q.to, Some(200));
+        assert_eq!(q.kind.as_deref(), Some("alert"));
+        assert_eq!((q.offset, q.limit), (50, 1000), "limit is capped");
+        let q = event_query(&parse_query("kind=bogus&limit=x"));
+        assert_eq!(
+            q,
+            crate::db::EventQuery::default(),
+            "bad values fall back to no filter"
+        );
     }
 
     #[test]

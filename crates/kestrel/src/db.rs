@@ -20,6 +20,31 @@ pub struct Db {
 /// (newly raised alert ids, resolved (id, level) pairs).
 pub type AlertDiff = (Vec<String>, Vec<(String, String)>);
 
+/// Filter and page for [`Db::events_page`]; `None` means "no bound".
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventQuery {
+    /// Oldest timestamp to include (unix ms).
+    pub from: Option<u64>,
+    /// Newest timestamp to include (unix ms).
+    pub to: Option<u64>,
+    /// Only this kind (`alert`, `action`, `scan`, `system`).
+    pub kind: Option<String>,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+impl Default for EventQuery {
+    fn default() -> Self {
+        Self {
+            from: None,
+            to: None,
+            kind: None,
+            offset: 0,
+            limit: 50,
+        }
+    }
+}
+
 /// One point of a history series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
@@ -55,6 +80,7 @@ impl Db {
              CREATE TABLE IF NOT EXISTS hourly(ts INTEGER NOT NULL, key TEXT NOT NULL, avg REAL, min REAL, max REAL, n INTEGER, PRIMARY KEY(key, ts));
              CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT);
              CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+             CREATE INDEX IF NOT EXISTS events_kind_ts ON events(kind, ts);
              CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, title TEXT NOT NULL, created_ts INTEGER NOT NULL,
                  execute_at INTEGER NOT NULL, status TEXT NOT NULL, command TEXT, result TEXT, finished_ts INTEGER, backup TEXT, est_bytes INTEGER);
              CREATE TABLE IF NOT EXISTS scans(kind TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL);
@@ -198,9 +224,31 @@ impl Db {
     /// Most recent events first. Keyed rows are rendered in the current
     /// language; older rows keep the text they were stored with.
     pub fn events(&self, limit: u32) -> Result<Vec<Value>, String> {
+        self.events_page(&EventQuery {
+            limit,
+            ..EventQuery::default()
+        })
+        .map(|(rows, _)| rows)
+    }
+
+    /// One page of the activity log, newest first, plus the number of rows
+    /// that match the filter (for "1–50 of 312").
+    pub fn events_page(&self, q: &EventQuery) -> Result<(Vec<Value>, u64), String> {
+        let from = q.from.map(|v| v as i64).unwrap_or(i64::MIN);
+        let to = q.to.map(|v| v as i64).unwrap_or(i64::MAX);
+        let kind = q.kind.as_deref().unwrap_or("");
         self.with(|c| {
-            let mut st = c.prepare_cached("SELECT id, ts, level, kind, title, detail, msg_key, msg_args FROM events ORDER BY ts DESC, id DESC LIMIT ?1")?;
-            let rows = st.query_map(params![limit], |r| {
+            let total: i64 = c.query_row(
+                "SELECT COUNT(*) FROM events WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3)",
+                params![from, to, kind],
+                |r| r.get(0),
+            )?;
+            let mut st = c.prepare_cached(
+                "SELECT id, ts, level, kind, title, detail, msg_key, msg_args FROM events
+                 WHERE ts >= ?1 AND ts <= ?2 AND (?3 = '' OR kind = ?3)
+                 ORDER BY ts DESC, id DESC LIMIT ?4 OFFSET ?5",
+            )?;
+            let rows = st.query_map(params![from, to, kind, q.limit, q.offset], |r| {
                 let key: Option<String> = r.get(6)?;
                 let args: Value = r
                     .get::<_, Option<String>>(7)?
@@ -208,6 +256,22 @@ impl Db {
                     .unwrap_or(Value::Null);
                 let mut title: String = r.get(4)?;
                 let mut detail: Option<String> = r.get(5)?;
+                let mut key = key;
+                let mut args = args;
+                // Rows from before message keys: read the known old texts again.
+                if key.is_none() {
+                    match crate::events::legacy(&title, detail.as_deref().unwrap_or("")) {
+                        Some(crate::events::Legacy::Keyed(m)) => {
+                            key = Some(m.key.to_string());
+                            args = m.args;
+                        }
+                        Some(crate::events::Legacy::Text(t, d)) => {
+                            title = t;
+                            detail = Some(d);
+                        }
+                        None => {}
+                    }
+                }
                 if let Some((t, d)) = key.as_deref().and_then(|k| crate::events::render(k, &args)) {
                     title = t;
                     detail = Some(d);
@@ -216,7 +280,7 @@ impl Db {
                     "kind": r.get::<_, String>(3)?, "title": title, "detail": detail,
                     "key": key, "ref": args.get("id").cloned().unwrap_or(Value::Null)}))
             })?;
-            rows.collect()
+            Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total.max(0) as u64))
         })
     }
 
@@ -488,7 +552,7 @@ mod tests {
         let db = Db::memory();
         db.with(|c| {
             c.execute(
-                "INSERT INTO events(ts, level, kind, title, detail) VALUES (1, 'info', 'scan', 'Done: folder scan', '12 files in 1 s')",
+                "INSERT INTO events(ts, level, kind, title, detail) VALUES (1, 'info', 'scan', 'Done: custom job', 'ok')",
                 [],
             )
         })
@@ -506,15 +570,109 @@ mod tests {
         let e = db.events(10).unwrap();
         assert_eq!(e[0]["title"], "Done: Windows folder scan");
         assert_eq!(e[0]["key"], "job.done");
-        assert_eq!(e[1]["title"], "Done: folder scan");
+        assert_eq!(e[1]["title"], "Done: custom job");
         crate::i18n::set("id");
         let e = db.events(10).unwrap();
         assert_eq!(e[0]["title"], "Selesai: pemindaian folder Windows");
         assert_eq!(e[0]["detail"], "1.200 file dalam 2 dtk");
         assert_eq!(
-            e[1]["title"], "Done: folder scan",
-            "old rows keep their text"
+            e[1]["title"], "Done: custom job",
+            "unknown old rows keep their text"
         );
+        crate::i18n::set("en");
+    }
+
+    #[test]
+    fn events_page_filters_by_time_and_kind() {
+        let db = Db::memory();
+        db.with(|c| {
+            for i in 0..120i64 {
+                let kind = if i % 3 == 0 { "alert" } else { "scan" };
+                c.execute(
+                    "INSERT INTO events(ts, level, kind, title) VALUES (?1, 'info', ?2, ?3)",
+                    params![1_000 + i * 10, kind, format!("e{i}")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Whole log: newest first, total counts every row.
+        let (rows, total) = db.events_page(&EventQuery::default()).unwrap();
+        assert_eq!(total, 120);
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0]["title"], "e119");
+        // Second page continues where the first stopped.
+        let (rows, _) = db
+            .events_page(&EventQuery {
+                offset: 50,
+                ..EventQuery::default()
+            })
+            .unwrap();
+        assert_eq!(rows[0]["title"], "e69");
+        // Time range is inclusive on both ends, combined with the kind.
+        let q = EventQuery {
+            from: Some(1_000),
+            to: Some(1_290),
+            kind: Some("alert".into()),
+            offset: 0,
+            limit: 100,
+        };
+        let (rows, total) = db.events_page(&q).unwrap();
+        assert_eq!(total, 10, "alerts among e0..e29");
+        assert!(rows.iter().all(|r| r["kind"] == "alert"));
+        assert_eq!(rows.last().unwrap()["title"], "e0");
+        // Past the end: no rows, same total.
+        let (rows, total) = db.events_page(&EventQuery { offset: 500, ..q }).unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(total, 10);
+        // The plain call keeps its old behaviour.
+        assert_eq!(db.events(3).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn legacy_rows_are_read_in_the_current_language() {
+        let db = Db::memory();
+        db.with(|c| {
+            c.execute_batch(
+                "INSERT INTO events(ts, level, kind, title, detail) VALUES
+                 (1, 'watch', 'alert', 'Memory Windows tinggal 15%', 'Tersedia 4,6 GiB dari 31,5 GiB.'),
+                 (2, 'info', 'alert', 'Teratasi', 'mem-low (pantau)'),
+                 (3, 'info', 'alert', 'Resolved: temperature back to normal', 'Was on watch. (cpu-temp)'),
+                 (4, 'watch', 'alert', 'Suhu 91 °C', 'Zona termal \\_TZ.THM0.'),
+                 (5, 'info', 'system', 'Collector dimulai', 'pid 42 · wsl'),
+                 (6, 'info', 'scan', 'Gagal: something odd', 'out of the disk.');",
+            )
+        })
+        .unwrap();
+        crate::i18n::set("en");
+        let e = db.events(10).unwrap();
+        let by_ts = |ts: i64| e.iter().find(|r| r["ts"] == ts).unwrap().clone();
+        assert_eq!(by_ts(1)["title"], "Windows memory down to 15% free");
+        assert_eq!(by_ts(1)["detail"], "4.6 GiB free of 31.5 GiB.");
+        assert_eq!(
+            by_ts(2)["title"],
+            "Resolved: available memory back above its threshold"
+        );
+        assert_eq!(by_ts(2)["detail"], "Was a warning.");
+        assert_eq!(
+            by_ts(3)["detail"],
+            "Was a warning.",
+            "no alert id in the text"
+        );
+        assert_eq!(by_ts(4)["title"], "CPU area at 91 °C");
+        assert_eq!(by_ts(4)["detail"], "Measured by the CPU area sensor.");
+        assert_eq!(by_ts(5)["title"], "Kestrel started");
+        assert_eq!(by_ts(5)["detail"], "Process 42, wsl mode.");
+        assert_eq!(
+            by_ts(6)["title"],
+            "Gagal: something odd",
+            "unknown rows stay as stored"
+        );
+        crate::i18n::set("id");
+        let e = db.events(10).unwrap();
+        let by_ts = |ts: i64| e.iter().find(|r| r["ts"] == ts).unwrap().clone();
+        assert_eq!(by_ts(1)["detail"], "Bebas 4,6 GiB dari 31,5 GiB.");
+        assert_eq!(by_ts(3)["title"], "Teratasi: suhu kembali normal");
         crate::i18n::set("en");
     }
 

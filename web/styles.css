@@ -248,7 +248,7 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .gauge-wrap { position: relative; }
 .gauge-center { position: absolute; left: 0; right: 0; top: 52%; text-align: center; }
 .gauge-center .num { font-size: 34px; font-weight: 250; letter-spacing: -0.03em; line-height: 1; }
-.gauge-center .unit { font-size: 12px; color: var(--ink-3); }
+.gauge-center .unit { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
 .gauge-scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-3); padding: 0 6px; margin-top: -6px; }
 .mini-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); text-align: center; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; gap: 4px; }
 .mini-stats .k { font-size: 12px; color: var(--ink-3); line-height: 1.3; }
@@ -294,9 +294,16 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .hero-legend b { font-weight: 600; }
 .hero-legend .t2 { color: var(--ink-3); margin-left: auto; text-align: right; }
 
-/* trend + KPI cards */
-.row-2 { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); margin-top: 16px; align-items: start; }
-.row-3 { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); margin-top: 16px; }
+/* rows (DESIGN.md R1): cards in one row carry comparable content; a column of
+   short cards (.stack) sits beside one tall card, and its last card takes the
+   rest of the height so both columns end on one line */
+.row-2 { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); margin-top: 16px; }
+.row-hw { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.stack > .card:last-child { flex: 1 1 auto; }
+/* a card whose list scrolls inside and grows to the row's height */
+.fill-col { display: flex; flex-direction: column; }
+.grow-scroll { flex: 1 1 0; min-height: 240px; overflow-y: auto; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .bar-list { display: grid; gap: 7px; font-size: 12px; }
@@ -309,19 +316,21 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .segbar > i { display: block; height: 100%; }
 .segbar > i.rem { box-shadow: inset 0 0 0 1px var(--s3); border-radius: 0 var(--r-pill) var(--r-pill) 0; }
 
-/* approvals */
-.approval { border-radius: var(--r-inner); padding: 14px; border: 1px solid var(--line); display: grid; gap: 10px; }
-.approval + .approval { margin-top: 10px; }
-.approval.top { background: var(--cream); border-color: var(--cream-line); }
-.approval-head { display: flex; gap: 12px; align-items: flex-start; }
-.approval-head .grow { flex: 1; min-width: 0; }
-.approval .thumb { width: 40px; height: 40px; border-radius: 12px; background: var(--card-2); display: grid; place-items: center; flex: none; color: var(--ink-2); }
-.approval.top .thumb { background: #f6e5c4; }
-.approval .title { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
-.approval .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; font-size: 12px; margin: 0; }
-.approval .facts dt { color: var(--ink-3); font-size: 12px; }
-.approval .facts dd { margin: 0; font-weight: 600; }
-.approval-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* suggested fixes: one row structure everywhere (DESIGN.md R2) */
+.fix-list { display: grid; gap: 10px; }
+.fix {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  border-radius: var(--r-inner); padding: 12px 14px; border: 1px solid var(--line);
+}
+.fix.top { background: var(--cream); border-color: var(--cream-line); }
+.fix .thumb { width: 40px; height: 40px; border-radius: 12px; background: var(--card-2); display: grid; place-items: center; color: var(--ink-2); align-self: start; }
+.fix.top .thumb { background: #f6e5c4; }
+.fix-body { min-width: 0; display: grid; gap: 2px; }
+.fix-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.fix .title { font-weight: 600; font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+.fix-meta { color: var(--ink-2); }
+.fix-held { display: flex; gap: 6px; margin-top: 4px; }
+.fix-held svg { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 .btn {
   border: 1px solid var(--line-strong); background: var(--card); border-radius: var(--r-ctl); padding: 7px 14px; font-size: 12.5px;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; min-height: 34px; color: var(--ink);
@@ -346,9 +355,15 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 
 /* tables: always inside .table-wrap so they scroll instead of widening the page */
 .table-wrap { position: relative; overflow-x: auto; overflow-y: visible; max-width: 100%; -webkit-overflow-scrolling: touch; }
-.table-wrap.tall { max-height: 640px; overflow-y: auto; }
-.table-wrap.mid { max-height: 300px; overflow-y: auto; }
-.table-wrap.tall thead th, .table-wrap.mid thead th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+/* long tables (DESIGN.md R4): .fill is sized by JS to reach the footer (min 420 px),
+   .grow-scroll takes the rest of its card; both scroll inside with a sticky header */
+.table-wrap.fill { overflow: auto; min-height: 420px; }
+.table-wrap.fill thead th, .grow-scroll thead th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+.pager { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pager-btns { display: flex; gap: 8px; }
+.lg-custom { display: inline-flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.input.dt { min-width: 0; width: auto; }
+.lg-err { color: var(--crit-ink); }
 table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 table.t th { text-align: left; font-weight: 500; color: var(--ink-3); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 table.t td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -493,6 +508,7 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
 
 /* ---------- responsive: 1240 / 980 / 620 ---------- */
 @media (max-width: 1240px) {
+  .row-hw { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); }
   .hero-right { grid-column: 1 / -1; }
   .hero-right .panel { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 4px 18px; align-items: center; }
@@ -504,10 +520,10 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   .tabs { order: 3; flex-basis: 100%; justify-content: flex-start; }
   .hero { grid-template-columns: minmax(0, 1fr); }
   .hero-scene { min-height: 340px; }
-  .row-2, .row-3, .cols-2, .cols-3 { grid-template-columns: minmax(0, 1fr); }
+  .row-2, .row-hw, .cols-2, .cols-3 { grid-template-columns: minmax(0, 1fr); }
+  .grow-scroll { flex: none; max-height: 360px; }
   .span-2 { grid-column: auto; }
   .flow { grid-template-columns: minmax(0, 1fr); }
-  .approval .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 620px) {
   .app { padding: 12px 16px 20px; }
@@ -530,10 +546,9 @@ dialog.modal::backdrop { background: rgba(35, 38, 31, .45); }
   .hero-scene { min-height: 260px; }
   .hero-right .panel { display: block; }
   .card { padding: 16px; }
-  .approval-foot .btn, .approval-head + .btn { width: 100%; }
-  .approval-head { flex-wrap: wrap; }
-  .approval-head .btn { width: 100%; }
-  .approval .facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .fix { grid-template-columns: 40px minmax(0, 1fr); }
+  .fix > .btn { grid-column: 1 / -1; width: 100%; }
+  .input.dt { width: 100%; }
   .notif { position: fixed; left: 16px; right: 16px; top: 70px; width: auto; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .kv dd { margin-bottom: 8px; }

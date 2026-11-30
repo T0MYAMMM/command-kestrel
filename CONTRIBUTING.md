@@ -34,6 +34,25 @@ Useful while testing:
 Cross-checks from Linux: `scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p kestrel -p kestrel-win -p kestrel-desk`
 and `scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel` (needs zig: `make setup-tools`).
 
+## UI changes: run the layout audit
+
+`scripts/ui-audit.js` checks the layout rules in DESIGN.md section 14 (balanced
+rows, raw identifiers, long tables, overlaps, cut-off text, the other language).
+It only reads the page.
+
+- **By hand:** open a tab of a test instance, paste the file into the browser
+  console and read the returned object; `kestrelAudit()` runs it again after you
+  switch tabs or resize.
+- **With Playwright:** pass the file's text to `page.evaluate(text)` (or the
+  MCP `browser_evaluate` tool) once per tab.
+
+Run it on every tab, with the Review dialog, the notifications panel and the
+palette open, at 1440, 1024 and 390 px, with `KESTREL_PLATFORM=wsl` and `linux`,
+and in both languages. Each result should show `balanced: true`, `blankBelow` 0
+and empty `overlaps`, `truncated`, `cardOverflow`, `rawIds` and `langLeaks`
+(the last two are heuristics: read what they report before changing text).
+Note a hash-only URL change does not reload the page: reload after editing `web/`.
+
 ## Pull requests
 
 - Conventional Commits: `type(scope): summary`, imperative mood.

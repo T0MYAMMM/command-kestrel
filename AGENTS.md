@@ -23,6 +23,7 @@ daemon (`kestrel`), Windows metrics library (`kestrel-win`), Windows desktop wid
 | Desktop widget from WSL | `make desk`, `scripts/desk.sh install` / `restart` / `remove` |
 | Idle overhead measurement (WSL, tab closed) | `scripts/measure-overhead.sh 600` |
 | Cross-check numbers (WSL) | `scripts/verify.sh` |
+| UI layout audit (paste in the console or `page.evaluate`) | `scripts/ui-audit.js` (rules in DESIGN.md §14) |
 
 Test instance that does not touch the real one:
 `KESTREL_CONFIG=/tmp/t.toml KESTREL_PLATFORM=linux cargo run -p kestrel -- serve` with

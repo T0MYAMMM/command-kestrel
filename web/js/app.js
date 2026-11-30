@@ -542,7 +542,7 @@ function openPalette() {
       const f = q.value.toLowerCase();
       shown = items.filter((i) => i.label.toLowerCase().includes(f)).slice(0, 12);
       sel = Math.min(sel, Math.max(0, shown.length - 1));
-      list.innerHTML = shown.map((i, n) => `<li role="option" id="pal-${n}" data-n="${n}" aria-selected="${n === sel}"><span class="lab">${esc(i.label)}</span><span class="tag">${esc(i.hint)}</span></li>`).join("");
+      list.innerHTML = shown.map((i, n) => `<li role="option" id="pal-${n}" data-n="${n}" aria-selected="${n === sel}"><span class="lab" title="${esc(i.label)}">${esc(i.label)}</span><span class="tag">${esc(i.hint)}</span></li>`).join("");
       empty.hidden = shown.length > 0;
       if (shown.length) { q.setAttribute("aria-activedescendant", `pal-${sel}`); list.querySelector(`#pal-${sel}`)?.scrollIntoView({ block: "nearest" }); }
       else q.removeAttribute("aria-activedescendant");

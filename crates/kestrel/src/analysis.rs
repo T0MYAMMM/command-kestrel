@@ -753,8 +753,8 @@ fn alerts(
                     fmt_bytes(rec as f64)
                 ),
                 tr!(
-                    "According to docker system df (unused images/containers/volumes/build cache).",
-                    "Menurut docker system df (image, container, volume dan build cache yang tak terpakai)."
+                    "Unused images, containers, volumes and build cache, as Docker reports them.",
+                    "Image, container, volume dan build cache yang tak terpakai, menurut Docker."
                 ),
                 "docker system df",
             );
@@ -1222,6 +1222,14 @@ pub fn resolved_subject(id: &str) -> String {
         );
     }
     if let Some(m) = id.strip_prefix("module-") {
+        // The id keeps the module's first (fixed) name; say it in the current language.
+        let m = match m {
+            "Metrik host" | "Metrik Windows" => tr!("Host metrics", "Metrik host"),
+            "Storage host" => tr!("Host storage", "Penyimpanan host"),
+            "Baterai" => tr!("Battery", "Baterai"),
+            "Docker" => "Docker".to_string(),
+            _ => tr!("A data source", "Sumber data"),
+        };
         return tr!("{m} available again", "{m} tersedia lagi");
     }
     match id {
@@ -1269,7 +1277,7 @@ pub fn resolved_subject(id: &str) -> String {
         "ssd-temp" => tr!("SSD temperature back to normal", "suhu SSD kembali normal"),
         "ssd-media" => tr!("no SSD media errors", "tidak ada error media SSD"),
         "cpu-temp" => tr!("temperature back to normal", "suhu kembali normal"),
-        other => other.to_string(),
+        _ => tr!("the alert cleared", "peringatan sudah hilang"),
     }
 }
 
@@ -1713,7 +1721,12 @@ mod tests {
             resolved_subject("vm-cache"),
             "cache WSL kembali di bawah ambang"
         );
-        assert_eq!(resolved_subject("something-new"), "something-new");
+        assert_eq!(
+            resolved_subject("something-new"),
+            "peringatan sudah hilang",
+            "unknown ids are not shown raw"
+        );
+        assert_eq!(resolved_subject("module-Baterai"), "Baterai tersedia lagi");
         crate::i18n::set("en");
     }
 

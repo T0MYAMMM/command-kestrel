@@ -220,8 +220,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 "Perkecil file disk Docker (padatkan VHDX)"
             ),
             summary: tr!(
-                "Gives the empty space in docker_data.vhdx back to {sys}.",
-                "Mengembalikan ruang kosong di docker_data.vhdx ke {sys}."
+                "Gives the empty space in Docker's disk file back to {sys}.",
+                "Mengembalikan ruang kosong di file disk Docker ke {sys}."
             ),
             est_bytes: Some(r),
             est_label: on_c(&sys, r, true),
@@ -337,8 +337,8 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             command: format!("{docker_cli} system prune -f"),
             impact: if mode.windows_host() {
                 tr!(
-                    "Space returns inside docker_data.vhdx; to free {sys} as well, shrink Docker's disk file afterwards. Volumes and tagged images are not touched.",
-                    "Ruang kembali di dalam docker_data.vhdx; agar {sys} ikut lega, perkecil file disk Docker setelahnya. Volume dan image bertag tidak disentuh."
+                    "Space returns inside Docker's disk file; to free {sys} as well, shrink Docker's disk file afterwards. Volumes and tagged images are not touched.",
+                    "Ruang kembali di dalam file disk Docker; agar {sys} ikut lega, perkecil file disk Docker setelahnya. Volume dan image bertag tidak disentuh."
                 )
             } else {
                 tr!(
@@ -479,12 +479,12 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             id: "wslconfig-autoreclaim".into(),
             kind: Kind::WslconfigSet { key: "autoMemoryReclaim".into(), value: "dropCache".into() },
             title: tr!(
-                "Return idle WSL memory to Windows (autoMemoryReclaim)",
-                "Kembalikan memori WSL yang menganggur ke Windows (autoMemoryReclaim)"
+                "Return idle WSL memory to Windows",
+                "Kembalikan memori WSL yang menganggur ke Windows"
             ),
             summary: tr!(
-                "Adds autoMemoryReclaim=dropCache to .wslconfig, so WSL gives its cache back when it is idle.",
-                "Menambahkan autoMemoryReclaim=dropCache ke .wslconfig, agar WSL mengembalikan cache-nya saat menganggur."
+                "Turns on automatic memory return in .wslconfig, so WSL gives its cache back when it is idle.",
+                "Menyalakan pengembalian memori otomatis di .wslconfig, agar WSL mengembalikan cache-nya saat menganggur."
             ),
             est_bytes: Some(held),
             est_label: tr!(
@@ -528,12 +528,12 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                     id: "wslconfig-memory".into(),
                     kind: Kind::WslconfigSet { key: "memory".into(), value: format!("{cap}GB") },
                     title: tr!(
-                        "Cap WSL memory at {cap} GB (.wslconfig memory)",
-                        "Batasi memori WSL di {cap} GB (memory di .wslconfig)"
+                        "Cap WSL memory at {cap} GB",
+                        "Batasi memori WSL di {cap} GB"
                     ),
                     summary: tr!(
-                        "P95 real usage {} of an effective limit of {}.",
-                        "P95 pemakaian nyata {} dari batas efektif {}.",
+                        "WSL's real use peaks around {} of its {} limit.",
+                        "Pemakaian nyata WSL memuncak sekitar {} dari batas {}.",
                         fmt_bytes(p95),
                         fmt_bytes(limit as f64)
                     ),
@@ -582,10 +582,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
         v.push(Plan {
             id: "hiberfil-off".into(),
             kind: Kind::HiberfilOff,
-            title: tr!(
-                "Turn off hibernation (hiberfil.sys)",
-                "Matikan hibernasi (hiberfil.sys)"
-            ),
+            title: tr!("Turn off hibernation", "Matikan hibernasi"),
             summary: tr!(
                 "Frees {}. You lose Hibernate and Fast Startup.",
                 "Membebaskan {}. Hibernate dan Fast Startup tidak tersedia lagi.",
@@ -621,12 +618,12 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             id: "pagefile-manual".into(),
             kind: Kind::Manual,
             title: tr!(
-                "Shrink the Windows paging file (pagefile.sys)",
-                "Perkecil file paging Windows (pagefile.sys)"
+                "Shrink the Windows paging file (pagefile)",
+                "Perkecil file paging Windows (pagefile)"
             ),
             summary: tr!(
-                "pagefile.sys is {} but only {} is used.",
-                "pagefile.sys berukuran {} tetapi hanya {} yang terpakai.",
+                "The paging file is {} but only {} is used.",
+                "File paging berukuran {} tetapi hanya {} yang terpakai.",
                 fmt_bytes(pf as f64),
                 fmt_bytes(pf_used as f64)
             ),
@@ -834,6 +831,11 @@ pub fn executor(
                     .into_iter()
                     .find(|p| p.id == action_id)
             };
+            // The log names the fix in words, not by its id.
+            let skipped_title = plan
+                .as_ref()
+                .map(|p| title_both(&ctx, &p.id, &p.title))
+                .unwrap_or(Value::Null);
             let Some(plan) = plan.filter(|p| p.available) else {
                 let _ = ctx.db.update_run(
                     id,
@@ -847,7 +849,10 @@ pub fn executor(
                 ctx.db.event_msg(
                     "watch",
                     "action",
-                    &Msg::new("action.skipped", json!({"action_id": action_id})),
+                    &Msg::new(
+                        "action.skipped",
+                        json!({"action_id": action_id, "title": skipped_title}),
+                    ),
                 );
                 continue;
             };

@@ -1,9 +1,9 @@
 # DESIGN.md: Command Kestrel
 
-Design direction for the dashboard UI in `web/`. Sections 1 to 3 are
-**owner-approved direction** (decided by the repo owner on 2026-11-30, after the
-antislop UI/UX review). Sections 4 to 13 record the concrete decisions and
-tokens the UI uses today. Change this file in the same pull request as any UI
+Design direction for the dashboard UI in `web/`. Sections 1 to 3 and the layout
+rules in section 14 are **owner-approved direction** (decided by the repo owner
+on 2026-11-30, after the antislop UI/UX review and the layout feedback round).
+Sections 4 to 13 record the concrete decisions and tokens the UI uses today. Change this file in the same pull request as any UI
 change that departs from it.
 
 ## 1. Product and screen job (owner-approved)
@@ -154,14 +154,17 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
 - **Buttons:** primary = dark (`.btn.dark`), secondary = outlined (`.btn`),
   danger = `--crit-ink` with white text. Labels say the action ("Review",
   "Scan", "Run", "Undo"). One primary per card.
-- **Approval card ("Suggested fixes"):** plain title first, technical term in
-  brackets ("Shrink Ubuntu's disk file (compact VHDX)"); summary; the plan's
-  own `warning` (why the risk is high) on the card itself; facts as separate
-  fields (estimate, admin, WSL shutdown, "Risk: medium", "Can be undone: no");
-  every card says "can be undone" or "cannot be undone"; **one "Review"
-  button**. "Approve & run" exists only in the dialog. The "Frees the most"
-  tag appears only when it is true (largest `est_bytes` among two or more
-  sized plans).
+- **Fix row ("Suggested fixes"), one structure everywhere** (Command center,
+  Suggested fixes tab, the WSL settings card): icon | title with its chips
+  ("Frees the most", "Stops WSL", "Admin (UAC)", "you do this by hand") on the
+  same line, optional summary, **one meta line** "estimate · risk · can / cannot
+  be undone", the plan's own `warning` | **one button on the right, centred on
+  the row** (full width under 620px). The highlighted (largest) fix only changes
+  the tint and takes the one dark button; it has no separate facts grid.
+  "Approve & run" exists only in the dialog. "Frees the most" appears only when
+  it is true (largest `est_bytes` among two or more sized plans). Plain title
+  first; file names and config keys (`hiberfil.sys`, `autoMemoryReclaim`) are
+  not in titles or summaries, they are in the Review dialog's command.
 - **Manual plans** (`manual: true`, e.g. the pagefile): button "How to do it";
   the dialog shows "Steps" instead of "Exact command" and has no Approve
   button, countdown or UAC text, only Close.
@@ -169,6 +172,7 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   pending rows); "Undo" reverts a finished run that kept a backup.
 - **Table:** always inside `.table-wrap` (horizontal scroller); long cells
   truncate with a `title`. Sortable headers are buttons with `aria-sort`.
+  Long tables follow R4 (section 14).
 - **Chart:** title states the question with its range ("Free space on C:,
   24 hours"); a series needs two readings, so a chart with fewer shows the
   "Collecting data" state instead of a lone dot on the axis (the free-space
@@ -227,20 +231,31 @@ it against a target).
   "Do first" step, one "Needs attention" list of all alerts worst first, health
   bars, "Made by fixed rules … no AI"; centre: storage drawing; right: "Memory
   in use" gauge whose legend matches its segments and whose caption is the one
-  place that says "N free of M (x%)") → Suggested fixes (wide) + "Free space
-  on C:, range" trend → Recent activity + Scheduled checks (tile = next run
-  date; "Not run yet" / "next run in …"; the hourly roll-up is "Tidy history
-  (automatic)" with no Run button). Under 980px the briefing comes first.
+  place that says "N free of M (x%)") → Suggested fixes (wide, the top fix plus
+  up to four more) beside a column of "Free space on C:, range" trend +
+  Scheduled checks (tile = next run date; "Not run yet" / "next run in …"; the
+  hourly roll-up is "Tidy history (automatic)" with no Run button) → Recent
+  activity. When the fixes are much shorter than that column, Recent activity
+  moves under the fixes with as many rows as fit (3 to 8); otherwise it takes a
+  full row. "What fills C:" is not repeated here: the drawing already shows it.
+  Under 980px the briefing comes first.
 - **Storage:** "What fills C:" is the focal point: physical-disk line, then the
   system volume as **one stacked bar** with the same segments as the consumer
   list under it, then "Other drives" (network and other volumes, never inside
   the system volume) → WSL disks table ("Disk file on C:", "Real data", "Max
-  size Linux sees", "Auto-shrink") → free-space trend and daily change +
-  Docker → folder scans (categories by key; largest folders as an indented
-  tree; caches indented under their total) → system files & swap (Storage
-  Cleaner only when configured).
-- **Memory:** "Who is using memory" gauge + segment bar → memory history → host,
-  WSL-inside and `.wslconfig` cards → CPU and CPU history → top processes.
+  size Linux sees", "Auto-shrink") → free-space trend and daily change beside
+  a column of Docker + system files & swap (Storage Cleaner only when
+  configured; with fewer than two of those cards, each takes a full row) →
+  folder scans side by side (categories by key; largest folders as an indented
+  tree; caches indented under their total), their lists scrolling inside and
+  growing to the taller card. System files are named in words ("Paging file
+  (pagefile)", "Hibernation file"); the path is in the tooltip.
+- **Memory:** "Who is using memory" gauge + segment bar beside the memory
+  history (the chart takes the gauge card's height) → host + WSL-inside cards →
+  "WSL settings (.wslconfig)" + CPU (per-core bars take the card's height) →
+  CPU history (full width) → top processes. The settings card lists plain names
+  ("Memory limit", "Return idle memory"); the key, section and file path are in
+  the source tooltip. A card without its pair takes the whole row.
 - **Memory:** plain labels with the technical term second ("Promised to apps
   (commit)", "Linux file cache", "Room left under WSL's limit"); `.wslconfig`
   shows the WSL default worked out for this machine; CPU temperature lives on
@@ -257,7 +272,13 @@ it against a target).
   ("CPU area", normal/warm/hot).
 - **Suggested fixes** (tab id `actions`): fixes (each with one Review or "How
   to do it" button) → fix history (Cancel / Undo column).
-- **Log:** filter group + events table.
+- **Log:** type filter (All, Alerts, Fixes, Scans, System) + time filter
+  (15 min, 1 h, 6 h, 24 h, 7 days, 30 days, All time, Custom with From/To
+  `datetime-local` inputs and Apply; From after To shows an inline error) →
+  events table filling the viewport (R4) → pager "1–50 of 312" with Previous /
+  Next. Filtering and paging happen in the daemon: `GET /api/events?kind=&from=&to=&offset=&limit=`
+  returns `events` and `total`. Rows stored before message keys are read again
+  in the current language when their wording is known (`events::legacy`).
 - The time-range select shows only on tabs with history charts (Command
   center, Storage, Memory, Hardware).
 
@@ -404,3 +425,42 @@ Format: **cause + one action**.
   0.2 % changes look dramatic.
 - **"about" instead of "±":** "±" reads as a measurement error band, which these
   estimates are not.
+- **Balanced rows over fixed grids:** a card that ends 200 px above its
+  neighbour reads as missing data. Rows pair cards of similar size, stack short
+  cards beside a tall one, and let charts and lists take the height that is
+  there; nothing is padded with decoration.
+
+## 14. Layout rules (owner-approved, 2026-11-30)
+
+Checked on every tab, the Review dialog, the notifications panel and the
+command palette, at 1440, 1024 and 390 px, in WSL mode and with
+`KESTREL_PLATFORM=linux`, in English and Indonesian. `scripts/ui-audit.js`
+measures R1, R3, R4 and R5 (see CONTRIBUTING.md).
+
+- **R1 balanced rows.** In any row no card ends more than about 120 px (or 25 %
+  of the row) above its neighbours, and no column ends far above the column
+  next to it. Tools: pair cards of similar size; stack two short cards
+  (`.stack`) beside a tall one, its last card taking the rest of the height;
+  give a lone card the full row; let lists (`.grow-scroll` in a `.fill-col`
+  card) and charts take the available height. Never pad with decoration.
+- **R2 consistent components.** The same kind of item has the same structure
+  and button placement everywhere: fix rows (section 6), alert rows, stat
+  cards, table cards.
+- **R3 no raw identifiers as labels.** API names, ACPI and registry names,
+  GUIDs, file paths, config keys, alert ids and process-internal names
+  (`\_TZ.THM0`, `vmmemWSL`, `autoMemoryReclaim`, `C:\pagefile.sys`, `mem-low`)
+  are never the visible label of anything. They go into the source tooltip's
+  "Technical" line. Allowed as text: the glossary's technical terms in brackets
+  after a plain name (section 10), user data (process names, commands and paths
+  in the process table and folder lists, which are marked `data-raw`), and the
+  exact command in the Review dialog.
+- **R4 long lists and tables.** They scroll inside their card with a sticky
+  header. A page's main table (Processes, Log) fills the viewport down to the
+  footer, at least 420 px (`.table-wrap.fill`, sized by `fitHeight`). Lists
+  that can grow without limit are paged in the daemon (the Log: 50 per page).
+- **R5 clean text.** No words of the other language on a page (old log rows
+  are translated when their wording is known); no cut-off text without a way to
+  read it all (`title`, a tooltip or an expand button); no overlapping text,
+  dots or labels; no horizontal page overflow and no card wider than its
+  column.
+
