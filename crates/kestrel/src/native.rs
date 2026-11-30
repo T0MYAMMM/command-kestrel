@@ -1,5 +1,5 @@
 //! Host metrics for native Linux and macOS, in the same JSON shape the Windows
-//! side (`mcc-win`) produces, so analysis and the UI treat every host alike.
+//! side (`kestrel-win`) produces, so analysis and the UI treat every host alike.
 //!
 //! - fast: CPU (total, per core), memory, swap, temperatures (`sysinfo`)
 //! - slow: mounted volumes and swap files

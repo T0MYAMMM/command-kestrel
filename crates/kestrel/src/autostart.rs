@@ -1,9 +1,9 @@
-//! `mcc autostart install|remove|status`: start the dashboard at login.
+//! `kestrel autostart install|remove|status`: start the dashboard at login.
 //!
-//! - Linux: systemd user unit `~/.config/systemd/user/mcc.service`
-//! - macOS: LaunchAgent `~/Library/LaunchAgents/io.github.mcc.plist`
-//! - Windows and WSL: hidden `machine-command-center.vbs` in the Startup folder
-//!   (in WSL it runs `wsl.exe -d <distro> --exec <mcc> serve`, which keeps the
+//! - Linux: systemd user unit `~/.config/systemd/user/kestrel.service`
+//! - macOS: LaunchAgent `~/Library/LaunchAgents/io.github.command-kestrel.plist`
+//! - Windows and WSL: hidden `command-kestrel.vbs` in the Startup folder
+//!   (in WSL it runs `wsl.exe -d <distro> --exec <kestrel> serve`, which keeps the
 //!   WSL VM running while you are logged in).
 
 use std::path::{Path, PathBuf};
@@ -13,9 +13,14 @@ use crate::cmd;
 use crate::config::user_home;
 use crate::platform::Mode;
 
-const VBS_NAME: &str = "machine-command-center.vbs";
-const UNIT_NAME: &str = "mcc.service";
-const AGENT_LABEL: &str = "io.github.mcc";
+const VBS_NAME: &str = "command-kestrel.vbs";
+const UNIT_NAME: &str = "kestrel.service";
+const AGENT_LABEL: &str = "io.github.command-kestrel";
+/// Names used before the rename (0.1.x, "Machine Command Center"); install
+/// removes them so the dashboard does not start twice.
+const LEGACY_VBS: &str = "machine-command-center.vbs";
+const LEGACY_UNIT: &str = "mcc.service";
+const LEGACY_AGENT: &str = "io.github.mcc";
 
 /// Run the subcommand; returns the process exit code.
 pub fn run(mode: Mode, action: &str) -> i32 {
@@ -36,7 +41,7 @@ pub fn run(mode: Mode, action: &str) -> i32 {
         (Mode::Wsl | Mode::Windows, "install") => vbs_install(mode, &exe),
         (Mode::Wsl | Mode::Windows, "remove") => vbs_remove(mode),
         (Mode::Wsl | Mode::Windows, "status") => vbs_status(mode),
-        _ => Err("usage: mcc autostart install|remove|status".into()),
+        _ => Err("usage: kestrel autostart install|remove|status".into()),
     };
     match res {
         Ok(msg) => {
@@ -50,10 +55,10 @@ pub fn run(mode: Mode, action: &str) -> i32 {
     }
 }
 
-/// Prefer the `./mcc` launcher of a source checkout (it rebuilds when needed).
+/// Prefer the `./kestrel` launcher of a source checkout (it rebuilds when needed).
 fn launcher_for(exe: &Path) -> PathBuf {
     if let Some(home) = crate::config::find_home() {
-        let l = home.join("mcc");
+        let l = home.join("kestrel");
         if l.is_file() && cfg!(unix) {
             return l;
         }
@@ -74,7 +79,7 @@ fn unit_path() -> PathBuf {
 /// systemd unit text for `exe`.
 pub fn unit_text(exe: &Path) -> String {
     format!(
-        "[Unit]\nDescription=Machine Command Center dashboard (127.0.0.1)\n\n[Service]\nExecStart={} serve\nRestart=on-failure\nRestartSec=10\nNice=10\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Command Kestrel dashboard (127.0.0.1)\n\n[Service]\nExecStart={} serve\nRestart=on-failure\nRestartSec=10\nNice=10\n\n[Install]\nWantedBy=default.target\n",
         systemd_quote(&exe.display().to_string())
     )
 }
@@ -94,6 +99,11 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
 }
 
 fn systemd_install(exe: &Path) -> Result<String, String> {
+    let legacy = unit_path().with_file_name(LEGACY_UNIT);
+    if legacy.exists() {
+        let _ = systemctl(&["disable", "--now", LEGACY_UNIT]);
+        let _ = std::fs::remove_file(&legacy);
+    }
     let p = unit_path();
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -102,7 +112,7 @@ fn systemd_install(exe: &Path) -> Result<String, String> {
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", UNIT_NAME])?;
     Ok(format!(
-        "installed and started: {}\nlogs: journalctl --user -u mcc -f",
+        "installed and started: {}\nlogs: journalctl --user -u kestrel -f",
         p.display()
     ))
 }
@@ -142,7 +152,7 @@ fn agent_path() -> PathBuf {
 
 /// LaunchAgent plist for `exe`.
 pub fn plist_text(exe: &Path) -> String {
-    let log = crate::config::data_dir().join("mcc.log");
+    let log = crate::config::data_dir().join("kestrel.log");
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{AGENT_LABEL}</string>\n  <key>ProgramArguments</key>\n  <array><string>{}</string><string>serve</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n  <key>ProcessType</key><string>Background</string>\n  <key>StandardErrorPath</key><string>{}</string>\n</dict>\n</plist>\n",
         xml_escape(&exe.display().to_string()),
@@ -165,6 +175,16 @@ fn launchd_domain() -> String {
 }
 
 fn launchd_install(exe: &Path) -> Result<String, String> {
+    let legacy = agent_path().with_file_name(format!("{LEGACY_AGENT}.plist"));
+    if legacy.exists() {
+        let path = legacy.display().to_string();
+        let _ = cmd::run(
+            "launchctl",
+            &["bootout", &launchd_domain(), &path],
+            Duration::from_secs(20),
+        );
+        let _ = std::fs::remove_file(&legacy);
+    }
     let p = agent_path();
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -242,7 +262,7 @@ pub fn vbs_text(mode: Mode, exe: &Path, distro: Option<&str>) -> String {
         _ => format!("\"\"{}\"\" serve", exe.display()),
     };
     format!(
-        "' Machine Command Center: start the dashboard hidden at logon\r\nCreateObject(\"WScript.Shell\").Run \"{run}\", 0, False\r\n"
+        "' Command Kestrel: start the dashboard hidden at logon\r\nCreateObject(\"WScript.Shell\").Run \"{run}\", 0, False\r\n"
     )
 }
 
@@ -252,6 +272,7 @@ fn vbs_install(mode: Mode, exe: &Path) -> Result<String, String> {
     if mode == Mode::Wsl && distro.is_none() {
         return Err("WSL_DISTRO_NAME is not set; run this from inside WSL".into());
     }
+    let _ = std::fs::remove_file(dir.join(LEGACY_VBS));
     let p = dir.join(VBS_NAME);
     std::fs::write(&p, vbs_text(mode, exe, distro.as_deref()))
         .map_err(|e| format!("{}: {e}", p.display()))?;
@@ -284,22 +305,22 @@ mod tests {
 
     #[test]
     fn unit_quotes_paths_with_spaces() {
-        let t = unit_text(Path::new("/opt/my apps/mcc"));
-        assert!(t.contains("ExecStart=\"/opt/my apps/mcc\" serve"));
+        let t = unit_text(Path::new("/opt/my apps/kestrel"));
+        assert!(t.contains("ExecStart=\"/opt/my apps/kestrel\" serve"));
     }
 
     #[test]
     fn plist_has_label_and_args() {
-        let t = plist_text(Path::new("/usr/local/bin/mcc"));
-        assert!(t.contains("<string>io.github.mcc</string>"));
-        assert!(t.contains("<string>/usr/local/bin/mcc</string><string>serve</string>"));
+        let t = plist_text(Path::new("/usr/local/bin/kestrel"));
+        assert!(t.contains("<string>io.github.command-kestrel</string>"));
+        assert!(t.contains("<string>/usr/local/bin/kestrel</string><string>serve</string>"));
     }
 
     #[test]
     fn vbs_for_wsl_and_windows() {
-        let w = vbs_text(Mode::Wsl, Path::new("/home/u/mcc"), Some("Ubuntu"));
-        assert!(w.contains("wsl.exe -d Ubuntu --exec /home/u/mcc serve"));
-        let n = vbs_text(Mode::Windows, Path::new(r"C:\Tools\mcc.exe"), None);
-        assert!(n.contains(r#"""C:\Tools\mcc.exe"" serve"#));
+        let w = vbs_text(Mode::Wsl, Path::new("/home/u/kestrel"), Some("Ubuntu"));
+        assert!(w.contains("wsl.exe -d Ubuntu --exec /home/u/kestrel serve"));
+        let n = vbs_text(Mode::Windows, Path::new(r"C:\Tools\kestrel.exe"), None);
+        assert!(n.contains(r#"""C:\Tools\kestrel.exe"" serve"#));
     }
 }

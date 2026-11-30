@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn walker_sums_and_finds_node_modules() {
-        let tmp = std::env::temp_dir().join(format!("mcc-scan-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("kestrel-scan-test-{}", std::process::id()));
         let nm = tmp.join("proj/node_modules/pkg");
         std::fs::create_dir_all(&nm).unwrap();
         std::fs::write(nm.join("a.js"), vec![1u8; 10_000]).unwrap();

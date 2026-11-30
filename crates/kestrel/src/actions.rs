@@ -701,7 +701,7 @@ fn host_path(ctx: &Ctx, win: &str) -> String {
     }
 }
 
-/// Windows folder for approved scripts: configured, else `%LOCALAPPDATA%\mcc\actions`.
+/// Windows folder for approved scripts: configured, else `%LOCALAPPDATA%\kestrel\actions`.
 fn actions_dir(ctx: &Ctx) -> String {
     if !ctx.cfg.paths.windows_actions_dir.is_empty() {
         return ctx.cfg.paths.windows_actions_dir.clone();
@@ -713,7 +713,7 @@ fn actions_dir(ctx: &Ctx) -> String {
         .and_then(|s| js(&s.host_storage.data, "/paths/local_appdata").map(String::from))
         .or_else(|| std::env::var("LOCALAPPDATA").ok())
         .unwrap_or_else(|| r"C:\ProgramData".into());
-    format!(r"{local}\mcc\actions")
+    format!(r"{local}\kestrel\actions")
 }
 
 fn backups_dir(ctx: &Ctx) -> PathBuf {
@@ -990,10 +990,10 @@ fn restart_line(ctx: &Ctx) -> String {
         .and_then(|s| s.distro_name.clone())
         .unwrap_or_else(|| "Ubuntu".into());
     let launcher = match &ctx.cfg.home {
-        Some(h) if h.join("mcc").exists() => h.join("mcc").display().to_string(),
+        Some(h) if h.join("kestrel").exists() => h.join("kestrel").display().to_string(),
         _ => std::env::current_exe()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "mcc".into()),
+            .unwrap_or_else(|_| "kestrel".into()),
     };
     format!(
         "Start-Process -WindowStyle Hidden -FilePath wsl.exe -ArgumentList @('-d', {}, '--exec', {}, 'serve')\n",
@@ -1007,7 +1007,7 @@ fn wrap_script(ctx: &Ctx, run_id: i64, body: &str, ok_expr: &str, msg_expr: &str
     let log = format!(r"{dir}\run-{run_id}.log");
     let done = format!(r"{dir}\run-{run_id}.done");
     format!(
-        "# Machine Command Center run #{run_id} (approved in the dashboard)\n$ErrorActionPreference = 'Continue'\nStart-Transcript -Path {log} -Append | Out-Null\n{body}\n@{{ ok = [bool]({ok}); message = [string]({msg}); finished = (Get-Date).ToString('o') }} | ConvertTo-Json | Set-Content -Path {done} -Encoding UTF8\nStop-Transcript | Out-Null\n{restart}",
+        "# Command Kestrel run #{run_id} (approved in the dashboard)\n$ErrorActionPreference = 'Continue'\nStart-Transcript -Path {log} -Append | Out-Null\n{body}\n@{{ ok = [bool]({ok}); message = [string]({msg}); finished = (Get-Date).ToString('o') }} | ConvertTo-Json | Set-Content -Path {done} -Encoding UTF8\nStop-Transcript | Out-Null\n{restart}",
         log = ps_quote(&log),
         done = ps_quote(&done),
         ok = ok_expr,

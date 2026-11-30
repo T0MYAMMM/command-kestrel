@@ -227,7 +227,7 @@ fn query_battery(path: *const u16) -> Option<Value> {
 
 /// Parse DesignCapacity from a powercfg battery report (only used as fallback).
 fn powercfg_design_capacity() -> Option<u32> {
-    let out = format!(r"{}\mcc-batteryreport.xml", crate::storage::temp_dir());
+    let out = format!(r"{}\kestrel-batteryreport.xml", crate::storage::temp_dir());
     let status = std::process::Command::new("powercfg")
         .args(["/batteryreport", "/xml", "/output", &out])
         .stdout(std::process::Stdio::null())

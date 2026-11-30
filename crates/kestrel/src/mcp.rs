@@ -55,7 +55,7 @@ pub fn handle(port: u16, msg: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": asked,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "machine-command-center", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "command-kestrel", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": format!("State of this machine (storage, memory, processes, battery, SSD; WSL2 and Docker where present). Read-only. Start with machine_overview; use machine_check_space before large downloads or builds. Fixes can only be approved by a human in the dashboard at http://127.0.0.1:{port}."),
             }))
         }
@@ -135,7 +135,7 @@ fn api(port: u16, path: &str) -> Result<Value, String> {
         Duration::from_secs(2),
     )
     .map_err(|_| {
-        format!("The dashboard is not running at http://{addr}. Start it with `mcc serve` (see README).")
+        format!("The dashboard is not running at http://{addr}. Start it with `kestrel serve` (see README).")
     })?;
     s.set_read_timeout(Some(Duration::from_secs(60))).ok();
     write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n\r\n").map_err(|e| e.to_string())?;

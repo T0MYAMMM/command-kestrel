@@ -1,4 +1,4 @@
-//! Client for the long-lived Windows helper (`mcc.exe helper`) started through
+//! Client for the long-lived Windows helper (`kestrel.exe helper`) started through
 //! WSL interop. One process, JSON lines both ways; it is restarted with a
 //! back-off if it dies.
 
@@ -94,8 +94,8 @@ impl Helper {
         }
         if !self.path.exists() {
             let msg = tr!(
-                "Windows helper not found: {} (build it with `make windows`, or put mcc.exe next to mcc)",
-                "Helper Windows tidak ditemukan: {} (build dengan `make windows`, atau taruh mcc.exe di sebelah mcc)",
+                "Windows helper not found: {} (build it with `make windows`, or put kestrel.exe next to kestrel)",
+                "Helper Windows tidak ditemukan: {} (build dengan `make windows`, atau taruh kestrel.exe di sebelah kestrel)",
                 self.path.display()
             );
             self.set_dead(&msg);

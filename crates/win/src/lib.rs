@@ -1,9 +1,9 @@
-//! Windows metrics for Machine Command Center.
+//! Windows metrics for Command Kestrel.
 //!
 //! Used two ways:
-//! - in-process by `mcc.exe` when the dashboard runs natively on Windows
+//! - in-process by `kestrel.exe` when the dashboard runs natively on Windows
 //!   ([`Session::call`]);
-//! - as a long-lived helper for the Linux daemon in WSL (`mcc.exe helper`,
+//! - as a long-lived helper for the Linux daemon in WSL (`kestrel.exe helper`,
 //!   [`run_stdio`]): JSON-line requests on stdin, JSON-line responses on stdout.
 //!
 //! Request:  {"id": 1, "cmd": "fast" | "slow" | "battery" | "disk_health" | "scan" | "vdisk" | "run_script", "args": {...}}

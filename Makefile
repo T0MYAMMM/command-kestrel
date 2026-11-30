@@ -1,5 +1,5 @@
-# Machine Command Center — build, test and check.
-# On WSL, the Windows side (mcc.exe as helper, mcc-desk.exe widget) is
+# Command Kestrel — build, test and check.
+# On WSL, the Windows side (kestrel.exe as helper, kestrel-desk.exe widget) is
 # cross-compiled with zig (no MSVC needed): run `make setup-tools` once.
 export PATH := $(CURDIR)/.devtools/bin:$(PATH)
 WIN_TARGET := x86_64-pc-windows-gnu
@@ -14,34 +14,34 @@ build: windows
 endif
 
 daemon:
-	cargo build --release -p mcc
+	cargo build --release -p kestrel
 
-# mcc.exe (native Windows dashboard and WSL helper) and the desktop widget.
+# kestrel.exe (native Windows dashboard and WSL helper) and the desktop widget.
 windows:
-	cargo zigbuild --release --target $(WIN_TARGET) -p mcc -p mcc-desk
+	cargo zigbuild --release --target $(WIN_TARGET) -p kestrel -p kestrel-desk
 
 desk:
-	cargo zigbuild --release --target $(WIN_TARGET) -p mcc-desk
+	cargo zigbuild --release --target $(WIN_TARGET) -p kestrel-desk
 
 test:
-	cargo test -p mcc -p mcc-desk
+	cargo test -p kestrel -p kestrel-desk
 
 fmt:
 	cargo fmt --all
 
 lint:
 	cargo fmt --all -- --check
-	cargo clippy --release -p mcc -p mcc-desk --all-targets -- -D warnings
+	cargo clippy --release -p kestrel -p kestrel-desk --all-targets -- -D warnings
 	for f in web/js/*.js; do node --check "$$f" || exit 1; done
 ifeq ($(IS_WSL),1)
-	scripts/ci/cross-clippy.sh $(WIN_TARGET) -p mcc -p mcc-win -p mcc-desk
+	scripts/ci/cross-clippy.sh $(WIN_TARGET) -p kestrel -p kestrel-win -p kestrel-desk
 endif
 
 # One command for lint + typecheck (clippy) + tests.
 check: lint test
 
 run: build
-	./mcc serve
+	./kestrel serve
 
 measure:
 	scripts/measure-overhead.sh

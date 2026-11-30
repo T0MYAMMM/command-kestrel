@@ -42,7 +42,7 @@ pub fn fmt_num(v: f64, decimals: usize) -> String {
 /// Local wall-clock "HH:MM" for a unix-ms timestamp.
 #[cfg(windows)]
 pub fn local_hhmm(ms: u64) -> String {
-    mcc_win::local_hhmm(ms)
+    kestrel_win::local_hhmm(ms)
 }
 
 /// Local wall-clock "HH:MM" for a unix-ms timestamp.
@@ -120,7 +120,10 @@ mod tests {
 
     #[test]
     fn paths() {
-        assert_eq!(win_to_wsl(r"C:\WSL\mcc\actions"), "/mnt/c/WSL/mcc/actions");
+        assert_eq!(
+            win_to_wsl(r"C:\WSL\kestrel\actions"),
+            "/mnt/c/WSL/kestrel/actions"
+        );
         assert_eq!(win_to_wsl(r"\\?\C:\Users\x"), "/mnt/c/Users/x");
     }
 

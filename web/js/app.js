@@ -14,8 +14,8 @@ const OFFLINE_AFTER_MS = 10000;
 const FETCH_TIMEOUT_MS = 8000;
 
 const store = {
-  get(k, d) { try { const v = localStorage.getItem(`mcc.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(`mcc.${k}`, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+  get(k, d) { try { const v = localStorage.getItem(`kestrel.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`kestrel.${k}`, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 
 export const app = {
@@ -67,7 +67,7 @@ export async function api(path, opts = {}) {
     const res = await fetch(path, {
       ...opts,
       signal: ctl.signal,
-      headers: { "Content-Type": "application/json", ...(opts.method === "POST" ? { "X-MCC": "1" } : {}), ...(opts.headers || {}) },
+      headers: { "Content-Type": "application/json", ...(opts.method === "POST" ? { "X-Kestrel": "1" } : {}), ...(opts.headers || {}) },
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
@@ -123,7 +123,7 @@ function renderTitle() {
   const noBattery = app.state?.battery?.data?.present === false;
   const title = tab === "battery" ? (noBattery ? t("tab.hardware") : t("title.battery")) : t(`tab.${tab}`);
   document.getElementById("page-title").textContent = title;
-  document.title = `${title} · Machine Command Center`;
+  document.title = `${title} · Command Kestrel`;
 }
 
 export function go(tab) {

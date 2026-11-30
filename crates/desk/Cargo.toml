@@ -1,10 +1,10 @@
 [package]
-name = "mcc-desk"
+name = "kestrel-desk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Desktop widget for Machine Command Center: a small native panel under the desktop icons"
+description = "Desktop widget for Command Kestrel: a small native panel under the desktop icons"
 
 [dependencies]
 serde_json = "1"

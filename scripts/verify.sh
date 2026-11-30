@@ -4,7 +4,7 @@
 # Win32_OperatingSystem.
 # Task Manager has no CLI; compare its "In use" / "Available" by eye.
 set -euo pipefail
-PORT="${MCC_PORT:-8765}"
+PORT="${KESTREL_PORT:-8765}"
 S="$(curl -s "http://127.0.0.1:$PORT/api/state?passive=1")"
 PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 VHDX="$(echo "$S" | python3 -c 'import json,sys; s=json.load(sys.stdin); d=[x for x in s["storage"]["distros"] if x["is_current"]][0]; print(d["vhd_path"])')"

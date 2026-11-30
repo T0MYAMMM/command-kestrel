@@ -1,10 +1,10 @@
 [package]
-name = "mcc"
+name = "kestrel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Machine Command Center: lightweight local dashboard for one machine (Windows, WSL2, Linux, macOS)"
+description = "Command Kestrel: lightweight local dashboard for one machine (Windows, WSL2, Linux, macOS)"
 build = "build.rs"
 
 [dependencies]
@@ -22,4 +22,4 @@ libc = "0.2"
 starship-battery = "0.12"
 
 [target.'cfg(windows)'.dependencies]
-mcc-win = { path = "../win" }
+kestrel-win = { path = "../win" }

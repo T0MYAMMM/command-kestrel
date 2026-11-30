@@ -1,4 +1,4 @@
-# Machine Command Center
+# Command Kestrel
 
 A lightweight local dashboard for one machine, served at
 `http://127.0.0.1:8765`. It answers three questions in five seconds:
@@ -36,7 +36,7 @@ The interface is available in English and Indonesian (switch in the top bar).
 - **History** in SQLite: full resolution for 24 hours, hourly for 90 days.
 - **Every number has a source tooltip**: the API, file or command it came from
   and when.
-- **MCP server** (`mcc mcp`, read-only) so coding agents can check disk space or
+- **MCP server** (`kestrel mcp`, read-only) so coding agents can check disk space or
   memory before a big build.
 - **Desktop widget** (Windows): a small native panel on the wallpaper.
 
@@ -53,53 +53,53 @@ The interface is available in English and Indonesian (switch in the top bar).
 | Desktop widget | yes | yes | | |
 | Auto-start | Startup folder | Startup folder | systemd user unit | LaunchAgent |
 
-The mode is detected at start. `MCC_PLATFORM=linux|wsl|windows|macos` forces one.
+The mode is detected at start. `KESTREL_PLATFORM=linux|wsl|windows|macos` forces one.
 
 ## Install
 
 ### From a release
 
 Download the archive for your system from the
-[releases page](https://github.com/T0MYAMMM/machine-command-center/releases):
+[releases page](https://github.com/T0MYAMMM/command-kestrel/releases):
 
 | Archive | Use it on |
 |---|---|
-| `mcc-<version>-windows-x86_64.zip` | Windows 10/11 (`mcc.exe`, `mcc-desk.exe`) |
-| `mcc-<version>-wsl-x86_64.tar.gz` | inside a WSL2 distro: Linux `mcc` plus `mcc.exe` (Windows helper) and `mcc-desk.exe` |
-| `mcc-<version>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` | Linux (glibc 2.17 or newer) |
-| `mcc-<version>-macos-universal.tar.gz` | macOS 12 or newer (Apple silicon and Intel) |
+| `kestrel-<version>-windows-x86_64.zip` | Windows 10/11 (`kestrel.exe`, `kestrel-desk.exe`) |
+| `kestrel-<version>-wsl-x86_64.tar.gz` | inside a WSL2 distro: Linux `kestrel` plus `kestrel.exe` (Windows helper) and `kestrel-desk.exe` |
+| `kestrel-<version>-linux-x86_64.tar.gz`, `…-linux-aarch64.tar.gz` | Linux (glibc 2.17 or newer) |
+| `kestrel-<version>-macos-universal.tar.gz` | macOS 12 or newer (Apple silicon and Intel) |
 
-Extract it, put the files somewhere on your `PATH` (keep `mcc.exe` next to
-`mcc` in the WSL bundle), then run:
+Extract it, put the files somewhere on your `PATH` (keep `kestrel.exe` next to
+`kestrel` in the WSL bundle), then run:
 
 ```bash
-mcc            # Linux, macOS, WSL
+kestrel            # Linux, macOS, WSL
 ```
 
 ```powershell
-.\mcc.exe      # Windows
+.\kestrel.exe      # Windows
 ```
 
 and open http://127.0.0.1:8765. Stop it with Ctrl+C.
 
 On macOS the binary is not notarized. If Gatekeeper blocks it, run
-`xattr -d com.apple.quarantine ./mcc` once.
+`xattr -d com.apple.quarantine ./kestrel` once.
 
 ### From source
 
 You need Rust (stable) and, for the JavaScript syntax check, Node.js.
 
 ```bash
-git clone https://github.com/T0MYAMMM/machine-command-center
-cd machine-command-center
-./mcc                    # builds on first run, then serves the dashboard
+git clone https://github.com/T0MYAMMM/command-kestrel
+cd command-kestrel
+./kestrel                    # builds on first run, then serves the dashboard
 ```
 
-On Windows, build with `cargo build --release -p mcc -p mcc-desk` and run
-`target\release\mcc.exe`.
+On Windows, build with `cargo build --release -p kestrel -p kestrel-desk` and run
+`target\release\kestrel.exe`.
 
-Inside WSL the dashboard also needs the Windows side (`mcc.exe` as a helper).
-`./mcc` builds it by cross-compiling with zig, so no Visual Studio is needed.
+Inside WSL the dashboard also needs the Windows side (`kestrel.exe` as a helper).
+`./kestrel` builds it by cross-compiling with zig, so no Visual Studio is needed.
 Run this once first (everything stays in user space):
 
 ```bash
@@ -109,31 +109,31 @@ make setup-tools         # .devtools venv with zig, Rust Windows target, cargo-z
 ## Start at login
 
 ```bash
-mcc autostart install    # or: remove, status
+kestrel autostart install    # or: remove, status
 ```
 
-- **Linux**: a systemd user unit `~/.config/systemd/user/mcc.service`
-  (logs: `journalctl --user -u mcc -f`).
-- **macOS**: a LaunchAgent `~/Library/LaunchAgents/io.github.mcc.plist`.
-- **Windows**: a hidden `machine-command-center.vbs` in your Startup folder.
-- **WSL**: the same Startup script runs `wsl.exe -d <distro> --exec mcc serve`.
+- **Linux**: a systemd user unit `~/.config/systemd/user/kestrel.service`
+  (logs: `journalctl --user -u kestrel -f`).
+- **macOS**: a LaunchAgent `~/Library/LaunchAgents/io.github.command-kestrel.plist`.
+- **Windows**: a hidden `command-kestrel.vbs` in your Startup folder.
+- **WSL**: the same Startup script runs `wsl.exe -d <distro> --exec kestrel serve`.
   This keeps the WSL VM running while you are logged in.
 
 ## Desktop widget (Windows)
 
-`mcc-desk.exe` is a small native panel (Rust + GDI, about 2 MiB of RAM) that sits
+`kestrel-desk.exe` is a small native panel (Rust + GDI, about 2 MiB of RAM) that sits
 on the wallpaper below all windows and stays visible with *Show desktop*. It shows
 the overall status, the system drive, memory, CPU and battery, and refreshes every
 30 seconds from `GET /api/desk`. Left click opens the dashboard; right click opens
 a menu.
 
 ```powershell
-.\mcc-desk.exe --monitor auto --corner tr --interval 30
+.\kestrel-desk.exe --monitor auto --corner tr --interval 30
 ```
 
 `--monitor auto|primary|secondary`, `--corner tr|tl|br|bl`. To start it at
 login, put a shortcut to it in `shell:startup`. From WSL, `scripts/desk.sh
-install|restart|remove` builds it, copies it to `%LOCALAPPDATA%\mcc\bin` and adds
+install|restart|remove` builds it, copies it to `%LOCALAPPDATA%\kestrel\bin` and adds
 the Startup entry.
 
 When the dashboard runs in WSL, the widget also acts as a watchdog. If WSL was
@@ -144,13 +144,13 @@ Startup script. It does not do this while an approved action is running, or when
 ## Configuration
 
 Every setting has a default, so no file is needed. To change something, copy
-[`config/mcc.toml`](config/mcc.toml) (or the output of `mcc config`) to:
+[`config/kestrel.toml`](config/kestrel.toml) (or the output of `kestrel config`) to:
 
-- Linux, macOS, WSL: `~/.config/mcc/config.toml`
-- Windows: `%APPDATA%\mcc\config.toml`
+- Linux, macOS, WSL: `~/.config/kestrel/config.toml`
+- Windows: `%APPDATA%\kestrel\config.toml`
 
-or point `MCC_CONFIG` at any file. Keys you leave out keep their defaults.
-Restart `mcc` after editing.
+or point `KESTREL_CONFIG` at any file. Keys you leave out keep their defaults.
+Restart `kestrel` after editing.
 
 | Section | What it controls |
 |---|---|
@@ -163,8 +163,8 @@ Restart `mcc` after editing.
 | `[scan]` | folder scan roots |
 | `[ui]` | default language (`en` or `id`) |
 
-The database lives in `~/.local/share/mcc/` (Linux, WSL),
-`~/Library/Application Support/mcc/` (macOS) or `%LOCALAPPDATA%\mcc\` (Windows).
+The database lives in `~/.local/share/kestrel/` (Linux, WSL),
+`~/Library/Application Support/kestrel/` (macOS) or `%LOCALAPPDATA%\kestrel\` (Windows).
 
 Alert levels: **critical** (coral), **watch** (amber), **info** (teal),
 **healthy** (dark green).
@@ -191,7 +191,7 @@ it can be undone. After **Approve & run**, the action waits 6 seconds with an
 | Pagefile size | Windows | manual step only | |
 
 In WSL mode, actions that stop WSL also stop this dashboard. They therefore run
-as PowerShell scripts in `%LOCALAPPDATA%\mcc\actions\run-<id>.ps1` (with a
+as PowerShell scripts in `%LOCALAPPDATA%\kestrel\actions\run-<id>.ps1` (with a
 transcript `.log` and a result `.done` file). When the script finishes, it starts
 the dashboard again, and the dashboard reads the result.
 
@@ -201,12 +201,12 @@ per rule: `auto|approve <id> <GB> <count> [note]`. Only `auto` rules run.
 
 ## MCP server for agents
 
-`mcc mcp` is a read-only MCP server on stdio. It reads the API of the running
+`kestrel mcp` is a read-only MCP server on stdio. It reads the API of the running
 dashboard and never runs actions.
 
 ```bash
-claude mcp add -s user machine-command-center -- mcc mcp
-codex mcp add machine-command-center -- mcc mcp
+claude mcp add -s user command-kestrel -- kestrel mcp
+codex mcp add command-kestrel -- kestrel mcp
 ```
 
 | Tool | Returns |
@@ -249,13 +249,13 @@ own footprint.
 | Folder scans | no. Folders without permission are skipped and counted |
 
 On macOS, scanning folders such as `~/Library/Mail` needs Full Disk Access for
-the terminal or for `mcc`. Without it, they are skipped and counted.
+the terminal or for `kestrel`. Without it, they are skipped and counted.
 
 ## Security and privacy
 
 - Binds to 127.0.0.1 only. `Host` and `Origin` headers are checked (blocks DNS
   rebinding and cross-site requests).
-- POST requests need an `X-MCC: 1` header. CSP is `default-src 'self'`, and fonts
+- POST requests need an `X-Kestrel: 1` header. CSP is `default-src 'self'`, and fonts
   are bundled (no CDN).
 - No telemetry and no network calls. All data stays in the local SQLite file.
 - Windows actions are `.ps1` scripts written after your approval; admin steps
@@ -266,21 +266,21 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 ## Architecture
 
 ```
-browser ──HTTP 127.0.0.1:8765──► mcc serve (Rust)
+browser ──HTTP 127.0.0.1:8765──► kestrel serve (Rust)
                                   ├─ host backend:
-                                  │    Windows: mcc-win in-process (PDH, NtQuerySystemInformation, registry, IOCTL)
-                                  │    WSL:     mcc.exe helper on Windows, JSON lines over stdio
+                                  │    Windows: kestrel-win in-process (PDH, NtQuerySystemInformation, registry, IOCTL)
+                                  │    WSL:     kestrel.exe helper on Windows, JSON lines over stdio
                                   │    Linux/macOS: sysinfo, /proc, statvfs, IOKit/sysfs battery, smartctl
                                   ├─ process table: /proc (Linux, WSL) or sysinfo (macOS, Windows)
                                   ├─ SQLite history + activity log
                                   └─ web UI (embedded in the binary; served from web/ in a checkout)
-agent ──MCP stdio──► mcc mcp ──HTTP──► mcc serve   (read-only)
-mcc-desk.exe ──HTTP /api/desk every 30 s──► mcc serve
+agent ──MCP stdio──► kestrel mcp ──HTTP──► kestrel serve   (read-only)
+kestrel-desk.exe ──HTTP /api/desk every 30 s──► kestrel serve
 ```
 
 | Crate | Purpose |
 |---|---|
-| `crates/mcc` | the daemon, API, analysis, actions, MCP server |
+| `crates/kestrel` | the daemon, API, analysis, actions, MCP server |
 | `crates/win` | Windows metrics library (used in-process and as the WSL helper) |
 | `crates/desk` | Windows desktop widget |
 
@@ -293,7 +293,7 @@ comes from.
 make check      # rustfmt, clippy (with -D warnings), JS syntax, tests
 make test
 make fmt
-./mcc check     # one collection round as JSON
+./kestrel check     # one collection round as JSON
 ```
 
 In WSL, `make check` also lints the Windows crates (cross-compiled with zig).

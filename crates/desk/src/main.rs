@@ -1,5 +1,5 @@
-//! mcc-desk: a small native panel on the Windows desktop that shows the
-//! Machine Command Center summary (`GET /api/desk`).
+//! kestrel-desk: a small native panel on the Windows desktop that shows the
+//! Command Kestrel summary (`GET /api/desk`).
 //!
 //! The window is owned by the desktop (Progman) and kept at the bottom of the
 //! z-order, so it sits on the wallpaper under every other window and survives
@@ -70,7 +70,7 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("mcc-desk only runs on Windows (build: make desk)");
+    eprintln!("kestrel-desk only runs on Windows (build: make desk)");
     std::process::exit(2);
 }
 

@@ -1,4 +1,4 @@
-# DESIGN.md: Machine Command Center
+# DESIGN.md: Command Kestrel
 
 Design direction for the dashboard UI in `web/`. Sections 1 to 3 are
 **owner-approved direction** (decided by the repo owner on 2026-11-30, after the
@@ -8,7 +8,7 @@ change that departs from it.
 
 ## 1. Product and screen job (owner-approved)
 
-- A local dashboard for **one machine**, served by the `mcc` daemon on
+- A local dashboard for **one machine**, served by the `kestrel` daemon on
   `127.0.0.1`. No cloud, no telemetry, no LLM.
 - **Users:** developers on a laptop, often in WSL (Windows host + Linux distro,
   Docker Desktop, VHDX disks).
@@ -219,7 +219,7 @@ Format: **cause + one action**.
 | State | English | Indonesian |
 |---|---|---|
 | Loading | Static skeleton shaped like the tab + "Loading {tab}…" for screen readers | "Memuat {tab}…" |
-| Cannot reach daemon (10 s without an answer) | "Cannot reach mcc at {host}." + "Start mcc (./mcc in the checkout, or mcc serve) and reload this page." + Reload button; live chip "Cannot reach mcc" | "mcc di {host} tidak terjangkau." + "Jalankan mcc (./mcc di folder sumber, atau mcc serve) lalu muat ulang halaman ini." |
+| Cannot reach daemon (10 s without an answer) | "Cannot reach kestrel at {host}." + "Start kestrel (./kestrel in the checkout, or kestrel serve) and reload this page." + Reload button; live chip "Cannot reach kestrel" | "kestrel di {host} tidak terjangkau." + "Jalankan kestrel (./kestrel di folder sumber, atau kestrel serve) lalu muat ulang halaman ini." |
 | Data went stale | live chip "No update since {time}" | "Tidak ada pembaruan sejak {time}" |
 | Module failed | "{what} is not available." + the reason from the daemon | "{what} tidak tersedia." + alasan |
 | Not collected yet | "Waiting for the first reading of {what}." + "It shows up after the next collection round." | "Menunggu pembacaan pertama {what}." + "Muncul setelah putaran pengumpulan berikutnya." |

@@ -2,8 +2,8 @@
 # Run clippy for another OS from Linux, with zig as the C compiler (SQLite is
 # bundled C code). Nothing is linked, so no Windows or Apple SDK is needed.
 # Usage: scripts/ci/cross-clippy.sh <rust-target> <cargo package args...>
-#   scripts/ci/cross-clippy.sh x86_64-apple-darwin -p mcc
-#   scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p mcc -p mcc-win -p mcc-desk
+#   scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel
+#   scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p kestrel -p kestrel-win -p kestrel-desk
 set -euo pipefail
 TARGET="$1"; shift
 case "$TARGET" in

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/mcc", "crates/win", "crates/desk"]
+members = ["crates/kestrel", "crates/win", "crates/desk"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/T0MYAMMM/machine-command-center"
+repository = "https://github.com/T0MYAMMM/command-kestrel"
 
 [profile.release]
 opt-level = "s"

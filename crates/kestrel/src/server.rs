@@ -1,5 +1,5 @@
 //! HTTP API and static UI, bound to 127.0.0.1 only. Host/Origin checks block
-//! DNS-rebinding and cross-site requests; POSTs also need an `X-MCC: 1` header.
+//! DNS-rebinding and cross-site requests; POSTs also need an `X-Kestrel: 1` header.
 
 use std::io::Read;
 use std::path::{Component, Path};
@@ -80,10 +80,10 @@ fn handle(ctx: &Arc<Ctx>, mut req: Request) {
     let path = path.to_string();
     let q = parse_query(query);
     let method = req.method().clone();
-    if method == Method::Post && get_header(&req, "X-MCC") != Some("1") {
+    if method == Method::Post && get_header(&req, "X-Kestrel") != Some("1") {
         let _ = req.respond(json_response(
             403,
-            &json!({"error": "POST requires the X-MCC: 1 header"}),
+            &json!({"error": "POST requires the X-Kestrel: 1 header"}),
         ));
         return;
     }

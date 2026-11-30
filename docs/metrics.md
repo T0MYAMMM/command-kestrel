@@ -67,7 +67,7 @@ In WSL, other running distros are shown as a `ps` snapshot (no sparklines).
 
 Machines without a battery hide the battery module.
 
-Battery alerts (thresholds in `[thresholds]` of `config/mcc.toml`):
+Battery alerts (thresholds in `[thresholds]` of `config/kestrel.toml`):
 
 | Alert id | Level | Rule |
 |---|---|---|

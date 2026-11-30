@@ -1,10 +1,10 @@
 [package]
-name = "mcc-win"
+name = "kestrel-win"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Windows metrics for Machine Command Center (in-process, or as a JSON-lines helper for WSL)"
+description = "Windows metrics for Command Kestrel (in-process, or as a JSON-lines helper for WSL)"
 
 [lib]
 path = "src/lib.rs"

@@ -1,10 +1,10 @@
-# Machine Command Center configuration (example with every default).
+# Command Kestrel configuration (example with every default).
 #
 # Copy it to your user config file and change what you need; missing keys keep
 # their defaults:
-#   Linux, WSL, macOS: ~/.config/mcc/config.toml
-#   Windows:           %APPDATA%\mcc\config.toml
-# or point MCC_CONFIG at any file. `mcc config` prints this example.
+#   Linux, WSL, macOS: ~/.config/kestrel/config.toml
+#   Windows:           %APPDATA%\kestrel\config.toml
+# or point KESTREL_CONFIG at any file. `kestrel config` prints this example.
 #
 # Thresholds drive the alerts ("Needs attention"), health bars and recommendations.
 # Sizes use binary units (1 GiB = 1024^3 bytes), like Windows Explorer and Task Manager.
@@ -60,9 +60,9 @@ memory_available_pct = 25
 battery_health_pct = 80
 
 [paths]                # empty = platform default
-helper = ""            # WSL only: Windows mcc.exe (default: next to mcc, or the cross-compiled build)
-db = ""                # default: ~/.local/share/mcc, ~/Library/Application Support/mcc, %LOCALAPPDATA%\mcc
-windows_actions_dir = ""  # default: %LOCALAPPDATA%\mcc\actions
+helper = ""            # WSL only: Windows kestrel.exe (default: next to kestrel, or the cross-compiled build)
+db = ""                # default: ~/.local/share/kestrel, ~/Library/Application Support/kestrel, %LOCALAPPDATA%\kestrel
+windows_actions_dir = ""  # default: %LOCALAPPDATA%\kestrel\actions
 cleaner_script = ""    # optional PowerShell cleanup script with -Action Report|Clean (see README)
 docker_cli = ""        # default: docker.exe in WSL, docker elsewhere
 

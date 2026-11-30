@@ -43,11 +43,11 @@ jobs:
       - run: pip install ziglang==0.13.0
       - name: Test
         if: matrix.arch == 'x86_64'
-        run: cargo test -p mcc
+        run: cargo test -p kestrel
       - name: Build (glibc 2.17+)
-        run: cargo zigbuild --release -p mcc --target ${{ matrix.target }}.2.17
+        run: cargo zigbuild --release -p kestrel --target ${{ matrix.target }}.2.17
       - name: Package
-        run: scripts/ci/package.sh linux-${{ matrix.arch }} target/${{ matrix.target }}/release/mcc
+        run: scripts/ci/package.sh linux-${{ matrix.arch }} target/${{ matrix.target }}/release/kestrel
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -64,20 +64,20 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test -p mcc
+        run: cargo test -p kestrel
       - name: Smoke test
         run: |
-          cargo build --release -p mcc
-          # `mcc check` exits by itself after one collection round (~8 s).
-          MCC_CONFIG=/dev/null target/release/mcc check > check.json
+          cargo build --release -p kestrel
+          # `kestrel check` exits by itself after one collection round (~8 s).
+          KESTREL_CONFIG=/dev/null target/release/kestrel check > check.json
           python3 -c 'import json; s=json.load(open("check.json")); assert s["platform"]["mode"]=="macos"; assert s["memory"]["host"]["total"]; print("ok", s["storage"]["system_volume_name"])'
       - name: Build universal binary
         run: |
-          cargo build --release -p mcc --target aarch64-apple-darwin
-          cargo build --release -p mcc --target x86_64-apple-darwin
-          lipo -create -output mcc target/aarch64-apple-darwin/release/mcc target/x86_64-apple-darwin/release/mcc
+          cargo build --release -p kestrel --target aarch64-apple-darwin
+          cargo build --release -p kestrel --target x86_64-apple-darwin
+          lipo -create -output kestrel target/aarch64-apple-darwin/release/kestrel target/x86_64-apple-darwin/release/kestrel
       - name: Package
-        run: scripts/ci/package.sh macos-universal mcc
+        run: scripts/ci/package.sh macos-universal kestrel
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal
@@ -95,14 +95,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test -p mcc -p mcc-desk
+        run: cargo test -p kestrel -p kestrel-desk
       - name: Smoke test
         run: |
-          cargo build --release -p mcc -p mcc-desk
-          MCC_CONFIG=NUL target/release/mcc.exe check > check.json
+          cargo build --release -p kestrel -p kestrel-desk
+          KESTREL_CONFIG=NUL target/release/kestrel.exe check > check.json
           python -c 'import json; s=json.load(open("check.json")); assert s["platform"]["mode"]=="windows"; assert s["memory"]["host"]["total"]; print("ok", s["storage"]["system_volume_name"])'
       - name: Package
-        run: scripts/ci/package.sh windows-x86_64 target/release/mcc.exe target/release/mcc-desk.exe
+        run: scripts/ci/package.sh windows-x86_64 target/release/kestrel.exe target/release/kestrel-desk.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64

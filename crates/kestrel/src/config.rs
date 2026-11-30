@@ -1,8 +1,8 @@
 //! Configuration. Every field has a default, so a partial file (or none) works.
 //!
-//! Lookup order: `$MCC_CONFIG`, the user config file
-//! (`~/.config/mcc/config.toml`, or `%APPDATA%\mcc\config.toml` on Windows),
-//! then `config/mcc.toml` in a source checkout.
+//! Lookup order: `$KESTREL_CONFIG`, the user config file
+//! (`~/.config/kestrel/config.toml`, or `%APPDATA%\kestrel\config.toml` on Windows),
+//! then `config/kestrel.toml` in a source checkout.
 
 use std::path::{Path, PathBuf};
 
@@ -181,7 +181,7 @@ impl Default for Targets {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Paths {
-    /// WSL only: Windows `mcc.exe` used as the helper.
+    /// WSL only: Windows `kestrel.exe` used as the helper.
     pub helper: String,
     pub db: String,
     /// Windows path where approved PowerShell scripts are written.
@@ -245,19 +245,21 @@ impl Default for Actions {
     }
 }
 
-/// The shipped example configuration (also printed by `mcc config`).
-pub const EXAMPLE: &str = include_str!("../../../config/mcc.toml");
+/// The shipped example configuration (also printed by `kestrel config`).
+pub const EXAMPLE: &str = include_str!("../../../config/kestrel.toml");
 
 impl Config {
     /// Load the first configuration file found, else defaults.
     pub fn load(home: Option<&Path>) -> Result<Self, String> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(p) = std::env::var_os("MCC_CONFIG") {
+        if let Some(p) = std::env::var_os("KESTREL_CONFIG") {
             candidates.push(PathBuf::from(p));
         }
         candidates.push(user_config_file());
+        // Before the rename to Command Kestrel (0.1.x) the folder was `mcc`.
+        candidates.push(legacy(user_config_file(), "config.toml"));
         if let Some(h) = home {
-            candidates.push(h.join("config").join("mcc.toml"));
+            candidates.push(h.join("config").join("kestrel.toml"));
         }
         let mut cfg = Config::default();
         for file in candidates {
@@ -271,7 +273,7 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Windows `mcc.exe` for WSL mode: configured path, next to this binary,
+    /// Windows `kestrel.exe` for WSL mode: configured path, next to this binary,
     /// or the cross-compiled build in a checkout.
     pub fn helper_path(&self) -> PathBuf {
         if !self.paths.helper.is_empty() {
@@ -282,23 +284,23 @@ impl Config {
             .ok()
             .and_then(|e| e.parent().map(Path::to_path_buf))
         {
-            candidates.push(dir.join("mcc.exe"));
+            candidates.push(dir.join("kestrel.exe"));
         }
         if let Some(h) = &self.home {
-            candidates.push(h.join("target/x86_64-pc-windows-gnu/release/mcc.exe"));
+            candidates.push(h.join("target/x86_64-pc-windows-gnu/release/kestrel.exe"));
         }
         candidates
             .iter()
             .find(|p| p.exists())
             .cloned()
             .or_else(|| candidates.into_iter().next())
-            .unwrap_or_else(|| PathBuf::from("mcc.exe"))
+            .unwrap_or_else(|| PathBuf::from("kestrel.exe"))
     }
 
     /// Path to the SQLite database.
     pub fn db_path(&self) -> PathBuf {
         if self.paths.db.is_empty() {
-            data_dir().join("mcc.db")
+            data_dir().join("kestrel.db")
         } else {
             self.resolve(&self.paths.db)
         }
@@ -307,7 +309,7 @@ impl Config {
     /// Folder with the web UI on disk (source checkout only); otherwise the
     /// embedded copy is served.
     pub fn web_dir(&self) -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("MCC_WEB_DIR") {
+        if let Some(d) = std::env::var_os("KESTREL_WEB_DIR") {
             return Some(PathBuf::from(d));
         }
         self.home
@@ -368,15 +370,63 @@ pub fn user_config_file() -> PathBuf {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(user_home)
-            .join("mcc")
+            .join("kestrel")
             .join("config.toml")
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| user_home().join(".config"))
-            .join("mcc")
+            .join("kestrel")
             .join("config.toml")
     }
+}
+
+/// The same file in the pre-rename `mcc` folder.
+fn legacy(path: PathBuf, file: &str) -> PathBuf {
+    path.parent()
+        .and_then(Path::parent)
+        .map(|p| p.join("mcc").join(file))
+        .unwrap_or(path)
+}
+
+/// Copy `MCC_*` environment variables (names before the rename) to their
+/// `KESTREL_*` names when those are not set.
+pub fn adopt_legacy_env() {
+    for (k, v) in std::env::vars_os() {
+        let Some(name) = k.to_str().and_then(|k| k.strip_prefix("MCC_")) else {
+            continue;
+        };
+        let new = format!("KESTREL_{name}");
+        if std::env::var_os(&new).is_none() {
+            std::env::set_var(new, v);
+        }
+    }
+}
+
+/// Move the database from the pre-rename data folder (`mcc/mcc.db`) to the
+/// new one (`kestrel/kestrel.db`) once. Returns a note for the log when it moved.
+pub fn migrate_legacy_data() -> Option<String> {
+    let new_dir = data_dir();
+    let old_dir = new_dir.parent()?.join("mcc");
+    if new_dir.join("kestrel.db").exists() || !old_dir.join("mcc.db").exists() {
+        return None;
+    }
+    std::fs::create_dir_all(&new_dir).ok()?;
+    for ext in ["", "-wal", "-shm"] {
+        let from = old_dir.join(format!("mcc.db{ext}"));
+        if from.exists() {
+            std::fs::rename(&from, new_dir.join(format!("kestrel.db{ext}"))).ok()?;
+        }
+    }
+    let backups = old_dir.join("backups");
+    if backups.is_dir() && !new_dir.join("backups").exists() {
+        let _ = std::fs::rename(&backups, new_dir.join("backups"));
+    }
+    Some(format!(
+        "moved the database from {} to {}",
+        old_dir.display(),
+        new_dir.display()
+    ))
 }
 
 /// Per-user data folder (database).
@@ -385,14 +435,14 @@ pub fn data_dir() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(user_home)
-            .join("mcc")
+            .join("kestrel")
     } else if cfg!(target_os = "macos") {
-        user_home().join("Library/Application Support/mcc")
+        user_home().join("Library/Application Support/kestrel")
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| user_home().join(".local/share"))
-            .join("mcc")
+            .join("kestrel")
     }
 }
 
@@ -409,16 +459,16 @@ pub fn resolve(base: &Path, p: &str) -> PathBuf {
     }
 }
 
-/// Find a source checkout: $MCC_HOME, else the nearest ancestor of the
-/// executable that has `config/mcc.toml` and `web/`. None for an installed binary.
+/// Find a source checkout: $KESTREL_HOME, else the nearest ancestor of the
+/// executable that has `config/kestrel.toml` and `web/`. None for an installed binary.
 pub fn find_home() -> Option<PathBuf> {
-    if let Some(h) = std::env::var_os("MCC_HOME") {
+    if let Some(h) = std::env::var_os("KESTREL_HOME") {
         return Some(PathBuf::from(h));
     }
     let exe = std::env::current_exe().ok()?;
     exe.ancestors()
         .skip(1)
-        .find(|dir| dir.join("config/mcc.toml").is_file() && dir.join("web").is_dir())
+        .find(|dir| dir.join("config/kestrel.toml").is_file() && dir.join("web").is_dir())
         .map(Path::to_path_buf)
 }
 
@@ -453,9 +503,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_config_path_uses_mcc_folder() {
+        let p = legacy(
+            PathBuf::from("/h/.config/kestrel/config.toml"),
+            "config.toml",
+        );
+        assert_eq!(p, PathBuf::from("/h/.config/mcc/config.toml"));
+    }
+
+    #[test]
     fn empty_paths_use_platform_defaults() {
         let cfg = Config::default();
-        assert!(cfg.db_path().ends_with("mcc/mcc.db") || cfg.db_path().ends_with("mcc\\mcc.db"));
+        assert!(
+            cfg.db_path().ends_with("kestrel/kestrel.db")
+                || cfg.db_path().ends_with("kestrel\\kestrel.db")
+        );
         assert_eq!(cfg.docker_cli(crate::platform::Mode::Wsl), "docker.exe");
         assert_eq!(cfg.docker_cli(crate::platform::Mode::Linux), "docker");
     }

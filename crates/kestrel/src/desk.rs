@@ -1,4 +1,4 @@
-//! Compact, pre-formatted summary for the desktop widget (`mcc-desk.exe`).
+//! Compact, pre-formatted summary for the desktop widget (`kestrel-desk.exe`).
 //! The widget only draws what this returns, so every string and fraction is
 //! computed here (language, number formatting, status levels, bar segments).
 

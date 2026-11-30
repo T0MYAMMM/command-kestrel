@@ -1,14 +1,14 @@
-//! Machine Command Center: lightweight local dashboard for one machine
+//! Command Kestrel: lightweight local dashboard for one machine
 //! (Windows, Windows + WSL2, Linux, macOS).
 //!
 //! Usage:
-//!   mcc [serve]          run collector + dashboard on http://127.0.0.1:<port>
-//!   mcc mcp              MCP server on stdio (read-only, talks to a running `serve`)
-//!   mcc check            print one collection round as JSON (for verification)
-//!   mcc autostart <install|remove|status>
-//!   mcc config           print the config file location and an example
-//!   mcc helper           (Windows) JSON-lines helper used by the WSL daemon
-//!   mcc version
+//!   kestrel [serve]          run collector + dashboard on http://127.0.0.1:<port>
+//!   kestrel mcp              MCP server on stdio (read-only, talks to a running `serve`)
+//!   kestrel check            print one collection round as JSON (for verification)
+//!   kestrel autostart <install|remove|status>
+//!   kestrel config           print the config file location and an example
+//!   kestrel helper           (Windows) JSON-lines helper used by the WSL daemon
+//!   kestrel version
 
 #[macro_use]
 pub mod i18n;
@@ -50,19 +50,21 @@ use crate::procs::ProcTracker;
 use crate::state::{Module, State};
 use crate::util::now_ms;
 
-const USAGE: &str = "usage: mcc [serve|mcp|check|autostart install|remove|status|config|version]";
+const USAGE: &str =
+    "usage: kestrel [serve|mcp|check|autostart install|remove|status|config|version]";
 
 fn log(msg: &str) {
-    eprintln!("[mcc {}] {msg}", util::local_hhmm(now_ms()));
+    eprintln!("[kestrel {}] {msg}", util::local_hhmm(now_ms()));
 }
 
 fn main() {
+    config::adopt_legacy_env();
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("serve");
     let mode = Mode::detect();
     match cmd {
         "--version" | "version" | "-V" => {
-            println!("mcc {} ({})", env!("CARGO_PKG_VERSION"), mode.id());
+            println!("kestrel {} ({})", env!("CARGO_PKG_VERSION"), mode.id());
             return;
         }
         "--help" | "help" | "-h" => {
@@ -71,7 +73,7 @@ fn main() {
         }
         #[cfg(windows)]
         "helper" => {
-            mcc_win::run_stdio();
+            kestrel_win::run_stdio();
             return;
         }
         "autostart" => {
@@ -112,6 +114,11 @@ fn main() {
 }
 
 fn build_ctx(cfg: Config, mode: Mode) -> Result<Arc<Ctx>, String> {
+    if cfg.paths.db.is_empty() {
+        if let Some(note) = config::migrate_legacy_data() {
+            log(&note);
+        }
+    }
     let db_path = cfg.db_path();
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

@@ -1,13 +1,13 @@
 # Security policy
 
-Machine Command Center runs on your own machine, binds to 127.0.0.1 and can run
+Command Kestrel runs on your own machine, binds to 127.0.0.1 and can run
 system-changing actions after you approve them, so security reports matter.
 
 ## Reporting a vulnerability
 
 Please do not open a public issue. Use GitHub's private vulnerability reporting
 (**Security → Report a vulnerability** on the repository page) with steps to
-reproduce, the affected platform and version (`mcc version`).
+reproduce, the affected platform and version (`kestrel version`).
 
 You can expect a first reply within a week. Fixes are released as a new version
 and noted in the release notes.

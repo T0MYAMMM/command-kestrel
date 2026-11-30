@@ -1,10 +1,10 @@
 //! Which machine the collector is watching, decided once at start.
 //!
-//! - `Wsl`: Linux daemon inside WSL2; Windows metrics come from `mcc.exe helper`.
+//! - `Wsl`: Linux daemon inside WSL2; Windows metrics come from `kestrel.exe helper`.
 //! - `Windows`: native Windows; Windows metrics are read in-process.
 //! - `Linux`, `MacOs`: native; metrics come from `/proc`, `sysinfo` and the OS.
 //!
-//! `MCC_PLATFORM=linux|wsl|macos|windows` overrides detection (for testing).
+//! `KESTREL_PLATFORM=linux|wsl|macos|windows` overrides detection (for testing).
 
 use serde_json::{json, Value};
 
@@ -20,7 +20,7 @@ pub enum Mode {
 impl Mode {
     /// Detect the mode from the build target and, on Linux, WSL markers.
     pub fn detect() -> Self {
-        if let Ok(v) = std::env::var("MCC_PLATFORM") {
+        if let Ok(v) = std::env::var("KESTREL_PLATFORM") {
             if let Some(m) = Self::parse(&v) {
                 return m;
             }
@@ -57,7 +57,7 @@ impl Mode {
         }
     }
 
-    /// The host OS is Windows (metrics from `mcc-win`).
+    /// The host OS is Windows (metrics from `kestrel-win`).
     pub fn windows_host(self) -> bool {
         matches!(self, Mode::Wsl | Mode::Windows)
     }

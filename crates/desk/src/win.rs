@@ -60,7 +60,7 @@ fn opts() -> Opts {
 /// whenever Explorer restarts and takes its owned windows with it.
 pub fn run(o: Opts) {
     unsafe {
-        let name = wide("Local\\mcc-desk");
+        let name = wide("Local\\kestrel-desk");
         CreateMutexW(null(), 0, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
@@ -78,7 +78,7 @@ pub fn run(o: Opts) {
     let cell = hwnd_cell.clone();
     std::thread::spawn(move || poll_loop(rx, cell));
 
-    let class = wide("MccDeskWidget");
+    let class = wide("KestrelDeskWidget");
     unsafe {
         let hinst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
@@ -125,7 +125,7 @@ unsafe fn create(hinst: HINSTANCE, class: &[u16]) -> HWND {
         // Explorer is not up yet (logon or restart); the caller retries.
         return null_mut();
     }
-    let title = wide("Machine Command Center");
+    let title = wide("Command Kestrel");
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         class.as_ptr(),
@@ -177,7 +177,7 @@ fn poll_loop(rx: Receiver<()>, hwnd: std::sync::Arc<std::sync::atomic::AtomicIsi
     let o = opts();
     let base = net::parse_base(&o.url);
     let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let mcc_dir = watchdog::mcc_dir();
+    let data_dir = watchdog::data_dir();
     let mut wd = Watchdog::default();
     loop {
         let result = match &base {
@@ -188,7 +188,7 @@ fn poll_loop(rx: Receiver<()>, hwnd: std::sync::Arc<std::sync::atomic::AtomicIsi
         if let Ok(v) = &result {
             lang::update(v);
         }
-        let blocked = watchdog::blocked_reason(&mcc_dir);
+        let blocked = watchdog::blocked_reason(&data_dir);
         let mut note = None;
         if wd.observe(online, blocked.is_some(), Instant::now()) {
             note = Some(match watchdog::startup_script(&appdata) {
@@ -244,7 +244,7 @@ fn poll_loop(rx: Receiver<()>, hwnd: std::sync::Arc<std::sync::atomic::AtomicIsi
 
 /// Pause or resume the watchdog by creating or deleting the pause file.
 fn toggle_autostart() {
-    let dir = watchdog::mcc_dir();
+    let dir = watchdog::data_dir();
     let f = watchdog::pause_file(&dir);
     if f.exists() {
         let _ = std::fs::remove_file(&f);
@@ -426,7 +426,7 @@ unsafe fn menu(hwnd: HWND) {
         CMD_REFRESH,
         wide(t("Refresh now", "Perbarui sekarang")).as_ptr(),
     );
-    let paused = watchdog::pause_file(&watchdog::mcc_dir()).exists();
+    let paused = watchdog::pause_file(&watchdog::data_dir()).exists();
     AppendMenuW(
         m,
         MF_STRING | if paused { MF_UNCHECKED } else { MF_CHECKED },

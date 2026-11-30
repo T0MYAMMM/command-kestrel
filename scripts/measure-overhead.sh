@@ -6,9 +6,9 @@
 # start and once at the end (not during sampling).
 set -euo pipefail
 DUR="${1:-600}"
-PORT="${MCC_PORT:-8765}"
-PID="$(pgrep -f "release/mcc serve" | head -1 || true)"
-[[ -n "$PID" ]] || { echo "mcc serve is not running" >&2; exit 1; }
+PORT="${KESTREL_PORT:-8765}"
+PID="$(pgrep -f "release/kestrel serve" | head -1 || true)"
+[[ -n "$PID" ]] || { echo "kestrel serve is not running" >&2; exit 1; }
 TCK="$(getconf CLK_TCK)"
 NCPU_WIN="$(curl -s "http://127.0.0.1:$PORT/api/state?passive=1" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["cpu"]["cores"] or [1]))')"
 WINPID="$(curl -s "http://127.0.0.1:$PORT/api/state?passive=1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["collector"]["helper"]["windows_pid"])')"

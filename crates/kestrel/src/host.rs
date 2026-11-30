@@ -14,11 +14,11 @@ use crate::platform::Mode;
 
 /// Backend for the host OS.
 pub enum Host {
-    /// WSL: `mcc.exe helper` on Windows, reached through interop.
+    /// WSL: `kestrel.exe helper` on Windows, reached through interop.
     Helper(Arc<Helper>),
     /// Native Windows: the same code, in-process.
     #[cfg(windows)]
-    Windows(Box<mcc_win::Session>),
+    Windows(Box<kestrel_win::Session>),
     /// Native Linux or macOS.
     #[cfg(not(windows))]
     Native(Box<crate::native::Native>),
@@ -32,7 +32,7 @@ impl Host {
         match mode {
             Mode::Wsl => Host::Helper(Helper::new(helper_path)),
             #[cfg(windows)]
-            Mode::Windows => Host::Windows(Box::new(mcc_win::Session::new())),
+            Mode::Windows => Host::Windows(Box::new(kestrel_win::Session::new())),
             #[cfg(not(windows))]
             Mode::Linux | Mode::MacOs => match crate::native::Native::new() {
                 Ok(n) => Host::Native(Box::new(n)),
@@ -63,9 +63,9 @@ impl Host {
     /// Short name for source tooltips.
     pub fn label(&self) -> &'static str {
         match self {
-            Host::Helper(_) => "mcc.exe helper",
+            Host::Helper(_) => "kestrel.exe helper",
             #[cfg(windows)]
-            Host::Windows(_) => "mcc-win",
+            Host::Windows(_) => "kestrel-win",
             #[cfg(not(windows))]
             Host::Native(_) => "sysinfo",
             Host::Broken(_) => "unavailable",

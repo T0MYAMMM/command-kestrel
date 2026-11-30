@@ -1,6 +1,6 @@
 //! Keeps the dashboard running: when `/api/desk` stays unreachable (WSL was
 //! restarted or shut down), start it again through the same Startup script
-//! that `scripts/autostart.sh` installs. Never while an approved action is
+//! that `kestrel autostart install` writes. Never while an approved action is
 //! running (compact needs WSL off) or while the user has paused it.
 
 use std::ffi::OsString;
@@ -15,23 +15,26 @@ const BACKOFF: Duration = Duration::from_secs(60);
 const ACTION_MAX_AGE: Duration = Duration::from_secs(3 * 3600);
 
 /// Folder shared with the daemon's approval flow (its `actions` subfolder is
-/// the daemon's default `paths.windows_actions_dir`): `MCC_DIR` when set,
-/// else `%LOCALAPPDATA%\mcc`.
+/// the daemon's default `paths.windows_actions_dir`): `KESTREL_DIR` when set,
+/// else `%LOCALAPPDATA%\kestrel`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn mcc_dir() -> PathBuf {
-    resolve_mcc_dir(
-        std::env::var_os("MCC_DIR"),
+pub fn data_dir() -> PathBuf {
+    resolve_data_dir(
+        std::env::var_os("KESTREL_DIR"),
         std::env::var_os("LOCALAPPDATA"),
     )
 }
 
-/// `mcc_dir` from explicit values (an empty override counts as unset).
+/// `data_dir` from explicit values (an empty override counts as unset).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn resolve_mcc_dir(override_dir: Option<OsString>, local_appdata: Option<OsString>) -> PathBuf {
+pub fn resolve_data_dir(
+    override_dir: Option<OsString>,
+    local_appdata: Option<OsString>,
+) -> PathBuf {
     match override_dir.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => {
-            PathBuf::from(local_appdata.unwrap_or_else(|| r"C:\ProgramData".into())).join("mcc")
+            PathBuf::from(local_appdata.unwrap_or_else(|| r"C:\ProgramData".into())).join("kestrel")
         }
     }
 }
@@ -66,8 +69,8 @@ impl Watchdog {
 }
 
 /// File whose presence pauses the watchdog (toggled from the widget menu).
-pub fn pause_file(mcc_dir: &Path) -> PathBuf {
-    mcc_dir.join("autostart.paused")
+pub fn pause_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("autostart.paused")
 }
 
 /// True while an approved action script runs (`run-<id>.ps1` without `.done`).
@@ -97,10 +100,10 @@ pub fn action_running(actions_dir: &Path, now: SystemTime) -> bool {
 }
 
 /// Why the watchdog must not start the dashboard right now, if anything.
-pub fn blocked_reason(mcc_dir: &Path) -> Option<&'static str> {
-    if pause_file(mcc_dir).exists() {
+pub fn blocked_reason(data_dir: &Path) -> Option<&'static str> {
+    if pause_file(data_dir).exists() {
         Some(crate::lang::t("auto-start paused", "auto-start dijeda"))
-    } else if action_running(&mcc_dir.join("actions"), SystemTime::now()) {
+    } else if action_running(&data_dir.join("actions"), SystemTime::now()) {
         Some(crate::lang::t(
             "an action is running",
             "tindakan sedang berjalan",
@@ -113,10 +116,12 @@ pub fn blocked_reason(mcc_dir: &Path) -> Option<&'static str> {
 /// The dashboard's Startup script, if auto-start is installed.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn startup_script(appdata: &str) -> Option<PathBuf> {
-    let p = Path::new(appdata)
-        .join(r"Microsoft\Windows\Start Menu\Programs\Startup")
-        .join("machine-command-center.vbs");
-    p.exists().then_some(p)
+    let dir = Path::new(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+    // The name before the rename (0.1.x) is still honoured.
+    ["command-kestrel.vbs", "machine-command-center.vbs"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.exists())
 }
 
 #[cfg(test)]
@@ -152,7 +157,7 @@ mod tests {
 
     #[test]
     fn running_action_detection() {
-        let dir = std::env::temp_dir().join(format!("mcc-wd-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kestrel-wd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!action_running(&dir, SystemTime::now()));
         std::fs::write(dir.join("run-7.ps1"), "x").unwrap();
@@ -173,20 +178,20 @@ mod tests {
     #[test]
     fn mcc_dir_default_and_override() {
         assert_eq!(
-            resolve_mcc_dir(None, Some("LAD".into())),
-            PathBuf::from("LAD").join("mcc")
+            resolve_data_dir(None, Some("LAD".into())),
+            PathBuf::from("LAD").join("kestrel")
         );
         assert_eq!(
-            resolve_mcc_dir(Some("D:\\mcc".into()), Some("LAD".into())),
-            PathBuf::from("D:\\mcc")
+            resolve_data_dir(Some("D:\\kestrel".into()), Some("LAD".into())),
+            PathBuf::from("D:\\kestrel")
         );
         assert_eq!(
-            resolve_mcc_dir(Some("".into()), Some("LAD".into())),
-            PathBuf::from("LAD").join("mcc")
+            resolve_data_dir(Some("".into()), Some("LAD".into())),
+            PathBuf::from("LAD").join("kestrel")
         );
         assert_eq!(
-            resolve_mcc_dir(None, None),
-            PathBuf::from(r"C:\ProgramData").join("mcc")
+            resolve_data_dir(None, None),
+            PathBuf::from(r"C:\ProgramData").join("kestrel")
         );
     }
 }
