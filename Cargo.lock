@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kestrel-win",
  "libc",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-desk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-win"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",

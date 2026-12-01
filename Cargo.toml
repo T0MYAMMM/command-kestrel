@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kestrel", "crates/win", "crates/desk"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/T0MYAMMM/command-kestrel"
