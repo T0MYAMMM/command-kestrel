@@ -21,6 +21,8 @@ from pathlib import Path
 from playwright.sync_api import Page, sync_playwright
 
 PAGES = ["command", "storage", "memory", "processes", "battery", "actions", "log"]
+# The Hardware page still has the route id "battery"; files use the page name.
+FILE_NAMES = {"battery": "hardware"}
 VIEWPORT = {"width": 1440, "height": 960}
 
 log = logging.getLogger("screenshots")
@@ -54,7 +56,7 @@ def shoot(url: str, name: str, out: Path) -> list[Path]:
                 continue
             page.goto(f"{url}/#/{tab}")
             settle(page)
-            path = out / f"{name}-{tab}.jpg"
+            path = out / f"{name}-{FILE_NAMES.get(tab, tab)}.jpg"
             page.screenshot(path=str(path), type="jpeg", quality=82)
             written.append(path)
             log.info("wrote %s", path)
