@@ -86,12 +86,20 @@ const swatch = (color) => `<i class="sw ${color === "var(--s4)" ? "rem" : ""}" s
  * the reason. Without one: "Waiting for the first reading of X." + when it comes.
  */
 function unavailable(m, what) {
-  if (m?.reason) return stateBox(icon.info, t("common.unavailable", { what }), m.reason);
-  return stateBox(icon.clock, t("common.waiting", { what }), t("common.waitingSub"));
+  // The daemon's error mapper gives the plain cause + action; the tool's own
+  // words only sit under "Technical".
+  // A known cause is the headline and its one action the line under it
+  // ("Disk health needs smartmontools…" / "Install it with: …").
+  if (m?.reason && m.reason_cause && m.reason_code !== "unknown") return stateBox(icon.info, m.reason_cause, m.reason_action, "", m.technical || m.reason);
+  if (m?.reason) return stateBox(icon.info, t("common.unavailable", { what }), m.reason_text || t("err.unknown"), "", m.technical || m.reason);
+  return stateBox(icon.clock, t("common.waiting", { what }), t("common.waitingSub"), "waiting");
 }
 
-function stateBox(ic, title, body, cls = "") {
-  return `<div class="state ${cls}" role="status">${ic}<div><b>${esc(title)}</b>${body ? `<br><span>${esc(body)}</span>` : ""}</div></div>`;
+/** Raw tool or helper text behind a failure: only inside a closed "Technical" disclosure. */
+const techBox = (raw) => (raw ? `<details class="tech-raw"><summary>${esc(t("tip.technical"))}</summary><code data-raw>${esc(raw)}</code></details>` : "");
+
+function stateBox(ic, title, body, cls = "", technical = "") {
+  return `<div class="state ${cls}" role="status">${ic}<div><b>${esc(title)}</b>${body ? `<br><span>${esc(body)}</span>` : ""}${techBox(technical)}</div></div>`;
 }
 
 function bindGo(root) {
@@ -121,7 +129,6 @@ const sysHead = (s) => (s.storage?.c?.letter || /^[A-Z]:$/.test(sysRaw(s)) ? sys
 /** Alert id of the system volume's free-space rule ("disk-free-C", "disk-free-root"). */
 const diskAlert = (s) => `disk-free-${s.storage?.c?.letter || s.storage?.c?.id || "C"}`;
 const diskApi = (s) => (winHost(s) ? `GetDiskFreeSpaceExW(${sysRaw(s)}\\)` : `statvfs(${sysRaw(s)})`);
-const diskTitle = (s) => (s.storage?.c?.letter ? t("disk.letter", { name: sysRaw(s) }) : t("disk.sysTitle", { name: sysRaw(s) }));
 const volName = (v) => (v.letter ? `${v.letter}:` : v.mount || v.label || v.id || "?");
 const isSystemVol = (s, v) => v.system === true || (!!v.letter && `${v.letter}:` === sysRaw(s));
 /** Consumer name; the host block is "everything else", or "used space" when it is the only block. */
@@ -163,6 +170,26 @@ const reasonPill = (s, ids) => {
   const a = worstAlert(s, ids);
   return a ? `<span class="pill ${levelClass(a.level)}">${statusIcon(a.level)}<span class="sr-only">${esc(levelLabel(a.level))}: </span>${esc(a.title)}</span>` : pill("healthy");
 };
+/**
+ * A value that an open alert is about, shown as a pill of that alert's level
+ * (its title on hover), so the table agrees with the tab badge and Needs attention.
+ */
+function alertMark(s, id, text) {
+  const a = s.alerts.find((x) => x.id === id);
+  return a ? `<span title="${esc(a.title)}">${pill(a.level, text)}</span>` : text;
+}
+
+/** Level of the system volume's free space: its alert, else amber below the storage aim (like its health bar). */
+function diskLevel(s) {
+  const lvl = levelOf(s, [diskAlert(s)]);
+  if (lvl !== "healthy") return lvl;
+  const h = s.health.find((x) => x.key === "storage");
+  return h?.value != null && h?.target != null && h.value < h.target ? "watch" : "healthy";
+}
+
+/** A data source that is not answering (module "system", info) is shown neutral, not as a teal finding. */
+const alertLevel = (a) => (a.module === "system" && levelClass(a.level) === "info" ? "neutral" : a.level);
+
 /** Tab that holds the next step of the briefing. */
 function nextTab(next) {
   const id = next.alert || "";
@@ -248,6 +275,7 @@ function histChart(el, keys, series, opts) {
   // gate === false: not enough history yet for this chart to mean anything.
   if (opts.gate === false) {
     el.innerHTML = `<div class="empty-chart">${esc(opts.emptyText)}</div>`;
+    markCollecting(el);
     return;
   }
   return loadHistory(keys).then((data) => {
@@ -255,7 +283,14 @@ function histChart(el, keys, series, opts) {
     // The x axis is the selected range, ending now.
     const now = Date.now();
     lineChart(el, ser, { ...opts, span: RANGE_MS[app.range] ? [now - RANGE_MS[app.range], now] : undefined });
+    markCollecting(el);
   });
+}
+
+/** A card whose only chart is still collecting is one line tall (`.collecting`). */
+function markCollecting(el) {
+  const card = el.closest(".card");
+  if (card && card.querySelectorAll(".chart-box[data-hist]").length === 1) card.classList.toggle("collecting", !!el.querySelector(".empty-chart"));
 }
 
 // ---------- command center ----------
@@ -323,7 +358,7 @@ function ccBrief(s, el) {
     <div class="card-head" style="margin-bottom:0"><h2 class="brief-title">${esc(t("cc.briefing"))}</h2><span class="spacer"></span>${infoBtn(t("cc.briefTip"))}</div>
     <div class="brief-text">${lines}</div>
     <h3 class="sub-head"><span>${esc(t("cc.attention"))}${s.alerts.length ? ` <span class="muted small" style="font-weight:400">(${s.alerts.length})</span>` : ""}</span>${s.alerts.length ? `<a href="#/actions">${esc(t("tab.actions"))}</a>` : ""}</h3>
-    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(a.level)}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(a.level)}</span><span class="txt"><b>${prose(a.title)}</b><span class="sr-only">${esc(levelLabel(a.level))}. </span><span data-label="${esc(a.title)}" ${src(a.source, s.now)}>${prose(a.detail)}</span></span></a></li>`).join("")}</ul>
+    ${shown.length ? `<ul class="attn-list">${shown.map((a) => `<li><a class="attn ${levelClass(alertLevel(a))}" href="#/${moduleTab(a.module)}"><span class="ic" aria-hidden="true">${statusIcon(alertLevel(a))}</span><span class="txt"><b>${prose(a.title)}</b><span class="sr-only">${esc(levelLabel(alertLevel(a)))}. </span><span data-label="${esc(a.title)}" ${src(a.technical ? `${a.source} · ${a.technical}` : a.source, s.now)}>${prose(a.detail)}</span></span></a></li>`).join("")}</ul>
       ${more > 0 ? `<p class="small" style="margin:8px 0 0"><a href="#/log">${esc(t("common.more", { n: more }))}</a></p>` : ""}`
       // The briefing already says "Nothing needs action today": one quiet line, not a second box.
       : `<p class="small muted attn-none">${statusIconInline()}${esc(t("cc.allClearSub"))}</p>`}
@@ -355,6 +390,7 @@ function balanceHero() {
   if (!hero) return;
   const w = window.innerWidth;
   const set = (mode) => { hero.classList.toggle("health-left", mode === "left"); hero.classList.toggle("health-wide", mode === "wide"); };
+  $("#cc-gauge").style.minHeight = "";
   if (w <= 980) return set("");
   const gap = parseFloat(getComputedStyle(hero).rowGap) || 16;
   const L = briefNatural($("#cc-brief")), Hh = healthNatural($("#cc-health")), G = gaugeNatural();
@@ -376,7 +412,13 @@ function balanceHero() {
     left: opt(L + gap + Hh, G, S),
     wide: (() => { const H = Math.max(Math.max(L, Sw) + gap + Hw, G); return (H - G) + (H - gap - Hw - L); })(),
   };
-  set(Object.entries(blank).sort((a, b) => a[1] - b[1])[0][0]);
+  const mode = Object.entries(blank).sort((a, b) => a[1] - b[1])[0][0];
+  set(mode);
+  // Gauge over health beside a much taller briefing (many alerts): part of
+  // the spare height (a fifth) goes to the gauge panel (its content centred), the rest
+  // spreads evenly around the health bars, so no band of blank grows large (R1).
+  const spare = mode === "" ? L - (G + gap + Hh) : 0;
+  $("#cc-gauge").style.minHeight = spare > 80 ? `${Math.round(G + spare / 5)}px` : "";
 }
 
 /** Height of the briefing's own content (it may be stretched to fill its row). */
@@ -432,8 +474,9 @@ function ccScene(s, el) {
   const levels = { disk: levelOf(s, [diskAlert(s), "disk-full-soon"]), docker: levelOf(s, ["docker-reclaim"]) };
   for (const d of s.storage.distros) levels[`wsl:${d.name}`] = levelOf(s, [`reclaim-${d.name}`, `virtual-headroom-${d.name}`]);
   levels.swap = levelOf(s, ["stale-swap"]);
-  const sub = t("hero.freeSub", { free: bytes(c.free), pct: pct((c.free / c.total) * 100) });
-  renderHero(el, { total: c.total, consumers: heroConsumers(s), levels, diskLabel: diskTitle(s), diskSub: sub, diskName: sysName(s) }, () => go("storage"), $("#cc-legend"));
+  // The slab's pin marks the dotted free strip: it is named for what it shows.
+  const sub = t("hero.freeAmount", { free: bytes(c.free), pct: pct((c.free / c.total) * 100) });
+  renderHero(el, { total: c.total, consumers: heroConsumers(s), levels, diskLabel: t("hero.freeLabel", { name: sysName(s) }), diskSub: sub, diskName: sysName(s) }, () => go("storage"), $("#cc-legend"));
 }
 
 /** Memory segments: Windows/WSL real/WSL cache/available with WSL, else in use/cache/free. */
@@ -476,7 +519,7 @@ function ccGauge(s, el) {
   if (!vm && freeSeg) stats.push([`${swatch("var(--s4)")}${esc(t("mem.seg.cacheOfFree"))}`, bytes(freeSeg.cache), w.source, t("mem.seg.cacheOfFree")]);
   // Swap is memory too: shown when the machine has it (not drawn on the gauge, which is RAM).
   if (!vm && w.swap_total) stats.push([esc(t("mem.swapUsed")), `${bytes(w.swap_used || 0)} <small class="muted">${esc(t("common.of", { total: bytes(w.swap_total) }))}</small>`, w.source, t("mem.swapUsed")]);
-  const free = t("mem.freeOf", { free: bytes(w.available), total: bytes(w.total), pct: pct((w.available / w.total) * 100, 0) });
+  const free = t("mem.freeOf", { free: bytes(w.available), total: bytes(w.total), pct: pct((w.available / w.total) * 100) });
   // Gauge, its 0 / total scale and the caption form one block, so they stay
   // together at every width; the legend sits beside it (or under it).
   setHTML(el, `
@@ -512,7 +555,8 @@ function fixRow(s, r, { top = false, primary = false, summary = false, biggest =
     r.manual ? `<span class="tag">${esc(t("ac.manual"))}</span>` : "",
     r.needs_wsl_shutdown ? pill("critical", t("ap.stopsWsl")) : "",
     // Same chip for every fix that needs admin rights (manual steps included).
-    r.needs_admin ? pill("watch", t(winHost(s) ? "ap.adminUac" : "ap.adminTag")) : "",
+    // The same words as the Review dialog's flag, manual steps included.
+    r.needs_admin ? pill("watch", t(winHost(s) ? "review.admin" : "review.adminGeneric")) : "",
   ].filter(Boolean).join("");
   // One meta line, starting with a capital like every other line.
   const meta = capFirst([r.est_label, riskLabel(r.risk), t(r.reversible ? "ac.reversible" : "ac.irreversible")].filter(Boolean).join(" · "));
@@ -554,14 +598,15 @@ function ccApprovals(s, el) {
     ${top ? `<div class="fix-list">${fixRow(s, top, { top: true, primary: true, summary: true, biggest: !!top.est_bytes && sized.length > 1 })}${rest.slice(0, SHOWN_FIXES).map((r) => fixRow(s, r)).join("")}</div>`
       : stateBox(icon.healthy, t("ac.noneAvail"), "")}
     ${more > 0 ? `<p class="small" style="margin:10px 0 0"><a href="#/actions">${esc(t("ap.more", { n: more }))}</a></p>` : ""}
-    <p class="foot-note">${icon.shield}<span>${esc(t("ap.footer", { n: graceSeconds(s) }))}</span></p>`);
+    ${k.total || k.held ? `<p class="foot-note">${icon.shield}<span>${esc(t("ap.footer", { n: graceSeconds(s) }))}</span></p>` : ""}`);
 }
 
 function ccTrend(s, el) {
   const name = sysName(s);
   const ex = s.extras || {};
   const enough = ex.history_hours >= 6;
-  const proj = ex.disk_full_days != null ? t("kpi.fullIn", { n: num(ex.disk_full_days, 0) }) : enough ? t("kpi.notFalling") : t("kpi.needHistory", { n: num(ex.history_hours || 0, 1) });
+  // Under 6 hours the chart's own empty state says it all, once (with minutes under an hour).
+  const proj = ex.disk_full_days != null ? t("kpi.fullIn", { n: num(ex.disk_full_days, 0) }) : enough ? t("kpi.notFalling") : "";
   const title = t("cc.trend", { name, range: rangeLabel() });
   if (!el.querySelector("#cc-trend-line")) {
     el.innerHTML = `<div class="card-head"><h3 class="card-title" id="cc-trend-title"></h3><span class="spacer"></span></div>
@@ -570,11 +615,18 @@ function ccTrend(s, el) {
   $("#cc-trend-title").innerHTML = `<a href="#/storage">${esc(title)}</a>`;
   const lvl = levelOf(s, ["disk-full-soon"]);
   // The free figure is on the drawing above; this line only says where it is heading.
-  setHTML($("#cc-trend-proj"), ex.disk_full_days != null ? pill(lvl === "healthy" ? "info" : lvl, proj) : `<span class="muted">${esc(proj)}</span>`);
+  setHTML($("#cc-trend-proj"), ex.disk_full_days != null ? pill(lvl === "healthy" ? "info" : lvl, proj) : proj ? `<span class="muted">${esc(proj)}</span>` : "");
+  $("#cc-trend-proj").hidden = !proj;
   // The chart loads after the first render; place Recent activity again once it is drawn.
-  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough })
+  histChart($("#cc-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }), color: "var(--s1)" }], { height: 150, fmt: (v) => bytes(v), kind: "bytes", label: title, emptyText: enough ? null : collectingTrend(ex), gate: enough })
     ?.then(() => { if (app.tab === "command" && app.state) ccActivity(app.state, $("#cc-activity"), placeActivity()); });
 }
+
+/** The free-space trend's empty state: one line with the history so far (minutes under an hour). */
+const collectingTrend = (ex) => t("chart.collectingTrendHave", { have: histSpan(ex.history_hours) });
+
+/** How much history there is, in words: "12 min" under an hour, else "3.5 h". */
+const histSpan = (hours) => (hours == null || hours < 1 ? t("dur.minN", { n: Math.max(1, Math.round((hours || 0) * 60)) }) : t("dur.hourN", { n: num(hours, 1) }));
 
 /** Height of an element's content, measured top-down (independent of grid stretching). */
 function naturalHeight(el) {
@@ -592,28 +644,66 @@ function naturalHeight(el) {
 /**
  * Recent activity goes under the fixes when the fixes are much shorter than the
  * trend and scheduled checks beside them (DESIGN.md R1), with as many rows as
- * fit; otherwise it takes a full-width row of its own. Returns the row count.
+ * fit. With too few events to fill that space (a new install), Scheduled
+ * checks go under the fixes instead and Recent activity takes a full row, or
+ * it simply takes a full row: whichever leaves the least blank. Returns the
+ * row count.
  */
 function placeActivity() {
   const act = $("#cc-activity"), left = $("#cc-left"), below = $("#cc-below");
-  const right = $("#cc-right");
+  const right = $("#cc-right"), maint = $("#cc-maint"), trend = $("#cc-trend");
   const twoCols = window.innerWidth > 980;
-  const free = twoCols ? naturalHeight(right) - naturalHeight($("#cc-approvals")) - 16 : 0;
+  // Modes: "left" (activity under the fixes), "below" (activity full row),
+  // "swap" (checks under the fixes, activity full row), "cross" (checks under
+  // the fixes, activity under the trend).
+  const put = (mode) => {
+    const checksLeft = mode === "swap" || mode === "cross";
+    if (checksLeft ? maint.parentElement !== left || maint.previousElementSibling !== $("#cc-approvals") : maint.parentElement !== right || maint.previousElementSibling !== trend) {
+      if (checksLeft) $("#cc-approvals").after(maint); else trend.after(maint);
+    }
+    const home = mode === "left" ? left : mode === "cross" ? right : below;
+    if (act.parentElement !== home || act !== home.lastElementChild) home.appendChild(act);
+    act.classList.toggle("section-gap", home === below);
+    placeActivity.mode = mode;
+  };
+  if (!twoCols) { put("below"); return 8; }
+  // Decide once the trend card has its real height (its chart loads after the first render).
+  if (!trend.querySelector("svg.axis, .empty-chart")) { if (!placeActivity.mode) put("below"); return 8; }
+  const gap = parseFloat(getComputedStyle(right).rowGap) || 16;
   const rowH = act.querySelector("tbody tr")?.offsetHeight || 48;
   const head = 100;
-  const fit = Math.floor((free - head) / rowH);
-  // Fewer events than three still go under the fixes when they all fit there.
   const have = Math.max(1, foldNotices(activityRows(app.state || { events: [] })).length);
-  if (twoCols && fit >= Math.min(3, have)) {
-    if (act.parentElement !== left) { act.classList.remove("section-gap"); left.appendChild(act); }
-    return Math.min(8, fit);
-  }
-  if (act.parentElement !== below) { act.classList.add("section-gap"); below.appendChild(act); }
-  return 8;
+  const F = naturalHeight($("#cc-approvals")), T = naturalHeight(trend), M = naturalHeight(maint);
+  const room = T + gap + M - F - gap;
+  const fit = Math.min(8, Math.floor((room - head) / rowH));
+  const blank = { below: Math.abs(F - (T + gap + M)), swap: Math.abs(F + gap + M - T) };
+  // Under the fixes: as many rows as fit (at least three), or every event when
+  // there are three or fewer; a card taller than the room leaves the blank in
+  // the other column, so it counts either way.
+  const leftRows = have <= 3 ? have : fit >= 3 ? Math.min(have, fit) : 0;
+  if (leftRows) blank.left = Math.abs(room - (head + leftRows * rowH));
+  // A few events: under the trend, with the checks under the fixes (the right
+  // column is narrower, so its rows are counted a little taller).
+  const crossRoom = F + gap + M - T - gap;
+  const crossFit = have;
+  if (have <= 3) blank.cross = Math.abs(crossRoom - (head + have * rowH * 1.3));
+  // Decided once per width, language and number of fixes and events: the
+  // heights measured depend on where the cards sit now, so deciding again on
+  // every refresh would make the cards jump back and forth.
+  const key = `${window.innerWidth}|${document.documentElement.lang}|${fixCounts(app.state || {}).total}|${Math.min(have, 9)}`;
+  const best = Object.entries(blank).sort((a, b) => a[1] - b[1])[0][0];
+  const mode = placeActivity.key === key && placeActivity.mode in blank ? placeActivity.mode : best;
+  placeActivity.key = key;
+  put(mode);
+  return mode === "left" ? Math.max(leftRows, fit) : mode === "cross" ? crossFit : 8;
 }
 
-/** System rows (Kestrel started, …) are plain facts: neutral, never the teal "finding" colour. */
-const eventLevel = (e) => (e.kind === "system" && levelClass(e.level) === "info" ? "neutral" : e.level);
+/**
+ * System rows (Kestrel started, …), failures that need nothing from you (a
+ * helper that recovers, a missing optional tool) and "data source unavailable"
+ * alerts are plain facts: neutral, never the teal "finding" colour.
+ */
+const eventLevel = (e) => (levelClass(e.level) === "info" && (e.kind === "system" || e.error_code || /^module-/.test(e.ref || "")) ? "neutral" : e.level);
 
 /** Recent activity: alerts, fixes and scans; system rows and "Resolved" rows stay in the Log. */
 const activityRows = (s) => s.activity ?? s.events.filter((e) => e.kind !== "system" && !(e.kind === "alert" && levelClass(e.level) === "healthy"));
@@ -623,7 +713,7 @@ function ccActivity(s, el, rows = 8) {
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
     <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
     ${foldNotices(activityRows(s)).slice(0, rows).map(({ e, n, first }) => `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
-      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : ""}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}"${e.key === "job.failed" ? " data-raw" : ""}>${prose(e.detail || "")}</div></td><td class="s-val">${pill(eventLevel(e))}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : ""}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${prose(e.detail || "")}</div></td><td class="s-val">${pill(eventLevel(e))}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
     </tbody></table></div>`);
 }
 
@@ -636,7 +726,10 @@ function ccMaint(s, el) {
       // The tile is the next run's date; the text says when it last ran and when it runs next.
       const when = task.running ? Date.now() : task.next_run || Date.now();
       const d = new Date(when);
-      const last = task.running ? t("mt.running") : task.last_run ? t("mt.last", { ago: ago(task.last_run), status: stLabel(task.status || "") }) : t("mt.never");
+      // A failure says what it needs in a few words ("needs smartmontools"),
+      // the same words as the card it fills; the Log has the whole story.
+      const status = task.error?.short || stLabel(task.status || "");
+      const last = task.running ? t("mt.running") : task.last_run ? t("mt.last", { ago: ago(task.last_run), status }) : t("mt.never");
       const next = task.automatic ? t("mt.auto") : task.every_hours ? t("mt.next", { when: inFuture(task.next_run) }) : t("mt.manual");
       const tile = `${d.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}`;
       // A calendar tile for the next run: month over day ("Dec / 1"), dark when it is today.
@@ -701,7 +794,7 @@ function storage(s, root) {
     ${physLine ? `<div class="small muted" ${src(winHost(s) ? "IOCTL_STORAGE_QUERY_PROPERTY" : s.disk_health?.source, s.disk_health?.ts)} data-label="${esc(t("st.physical"))}">${esc(t("st.physicalLine", { v: physLine }))}</div>` : ""}
     <div class="vol-head"><b>${esc(sysHead(s))}${c.fs ? ` <span class="muted small" style="font-weight:400">(${esc(c.fs)})</span>` : ""}</b>
       <span class="vol-used" ${src(diskApi(s), st.ts)}>${esc(t("st.usedOf", { used: bytes(c.used), total: bytes(c.total) }))}</span>
-      ${pill(levelOf(s, [diskAlert(s)]), t("common.free", { v: bytes(c.free) }))}</div>
+      ${pill(diskLevel(s), t("common.free", { v: bytes(c.free) }))}</div>
     ${segbar(segs, { height: 16 })}
     <div class="consumer-grid">${cons.map((x) => {
       const hostKind = x.kind === "windows" || x.kind === "host";
@@ -729,8 +822,8 @@ function storage(s, root) {
         <td class="s-meta">${pill(d.state === "Running" ? "healthy" : "neutral", state(d))}</td>
         <td class="num s-meta" ${k("st.col.host")} ${src(d.sources?.host_bytes, st.ts)}>${bytes(d.host_bytes)}</td>
         <td class="num s-meta" ${k("st.col.used")} ${d.used_bytes != null ? src(d.sources?.used_bytes, st.ts) : ""}>${used(d)}</td>
-        <td class="num s-hide" ${src(d.sources?.virtual_bytes, st.ts)} ${d.name === "docker-desktop" ? `data-note="${esc(t("st.dockerDesktopDisk"))}"` : ""}>${bytes(d.virtual_bytes)}</td>
-        <td class="num s-val" ${k("st.col.reclaim")}>${d.reclaimable_bytes != null ? `<span class="reclaim-hl" data-label="${esc(t("st.col.reclaim"))}" ${src(d.sources?.reclaimable_bytes, st.ts)}>${bytes(d.reclaimable_bytes)}</span>` : naCell()}</td>
+        <td class="num s-hide" ${src(d.sources?.virtual_bytes, st.ts)} ${d.name === "docker-desktop" ? `data-note="${esc(t("st.dockerDesktopDisk"))}"` : ""}>${alertMark(s, `virtual-headroom-${d.name}`, bytes(d.virtual_bytes))}</td>
+        <td class="num s-val" ${k("st.col.reclaim")}>${d.reclaimable_bytes != null ? `<span class="${s.alerts.some((a) => a.id === `reclaim-${d.name}`) ? "" : "reclaim-hl"}" data-label="${esc(t("st.col.reclaim"))}" ${src(d.sources?.reclaimable_bytes, st.ts)}>${alertMark(s, `reclaim-${d.name}`, bytes(d.reclaimable_bytes))}</span>` : naCell()}</td>
         <td class="s-hide">${sparse(d.sparse)}</td></tr>`).join("");
     setHTML($("#st-distros"), `
       <div class="card-head"><h3 class="card-title">${esc(t("st.distros"))}</h3>${infoBtn(t("st.distrosTip", { name }))}<span class="spacer"></span><span class="card-sub">${esc(t("st.distrosSub"))}</span></div>
@@ -756,8 +849,11 @@ function storage(s, root) {
   const trendTitle = t("st.trend", { name, range: rangeLabel() });
   $("#st-trend-title").textContent = trendTitle;
   $("#st-growth-title").textContent = t("st.growth", { name });
-  $("#st-proj").textContent = ex.disk_full_days != null ? t("st.fullIn", { name, n: num(ex.disk_full_days, 0) }) : t("st.history", { n: num(ex.history_hours || 0, 1) });
-  histChart($("#st-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }) }], { height: 230, fmt: (v) => bytes(v), kind: "bytes", label: trendTitle, emptyText: enough ? null : t("chart.collectingTrend"), gate: enough });
+  // Under 6 hours the chart says how much history there is; the head stays quiet.
+  $("#st-proj").textContent = ex.disk_full_days != null ? t("st.fullIn", { name, n: num(ex.disk_full_days, 0) }) : enough ? t("st.history", { have: histSpan(ex.history_hours) }) : "";
+  // Beside the Docker + system files column the trend chart takes the height
+  // that column needs (150 to 340 px), so neither side ends in blank (R1).
+  histChart($("#st-trend-line"), "sys.free", [{ key: "sys.free", name: t("kpi.freeSeries", { name }) }], { height: storage._trendH || 230, fmt: (v) => bytes(v), kind: "bytes", label: trendTitle, emptyText: enough ? null : collectingTrend(ex), gate: enough });
   const g = $("#st-growth");
   if (!g._done || Date.now() - g._done > 300000) {
     g._done = Date.now();
@@ -785,7 +881,7 @@ function storage(s, root) {
     } else if (!dk?.running) {
       body = stateBox(icon.neutral, t(desk ? "st.dockerOffDesk" : "st.dockerOffBody"), "");
     } else if (df?.reason) {
-      body = stateBox(icon.info, t("st.dfFailed", { reason: df.reason }), "");
+      body = stateBox(icon.info, t("st.dfFailedTitle"), df.reason_text || t("err.unknown"), "", df.technical || df.reason);
     } else {
       body = stateBox(icon.clock, t("st.dfNotYet"), "");
     }
@@ -863,12 +959,11 @@ function storage(s, root) {
       ${d ? `${staleLine(sl, cur ? t("st.staleReal", { distro: cur.name }) : t("st.staleFree", { name }))}<div class="st-split"><div>
         <div class="stat-grid even" style="--cols:${evenCols(2 + (d.well_known || []).filter((wk) => wk.bytes >= MIB1).length - (d.node_modules?.dirs ? 0 : 1), $("#st-unix").classList.contains("wide") ? { clientWidth: $("#st-unix").clientWidth / 2 } : $("#st-unix"))}">
           <div class="stat"><div class="k">${esc(t(feat("guest", s) ? "st.wholeLinux" : "st.wholeDisk", { path: d.root || "/" }))}</div><div class="v">${bytes(d.total_bytes)}</div>
-            ${dfUsed != null ? `<div class="s">${esc(dfUsed - d.total_bytes > GIB
-              ? t("st.dfGap", { v: bytes(dfUsed), gap: bytes(dfUsed - d.total_bytes), n: num(d.denied_dirs || 0, 0) })
-              : t("st.dfSame", { v: bytes(dfUsed) }))}</div>` : ""}</div>
+            ${dfUsed != null ? `<div class="s">${esc(dfUsed - d.total_bytes > GIB ? t("st.dfMore", { v: bytes(dfUsed) }) : t("st.dfSame", { v: bytes(dfUsed) }))}</div>` : ""}</div>
           ${d.node_modules?.dirs ? `<div class="stat"><div class="k">${esc(t("st.nodeModules", { n: num(d.node_modules.dirs, 0) }))}</div><div class="v">${bytes(d.node_modules.bytes)}</div><div class="s">${esc(t("st.nodeModulesHint"))}</div></div>` : ""}
           ${(d.well_known || []).filter((wk) => wk.bytes >= MIB1).map((wk) => `<div class="stat"><div class="k mono">${esc(wk.path)}</div><div class="v">${bytes(wk.bytes)}</div></div>`).join("")}
         </div>
+        ${dfUsed != null && dfUsed - d.total_bytes > GIB ? `<p class="small muted scan-gap">${esc(t("st.dfGap", { v: bytes(dfUsed), gap: bytes(dfUsed - d.total_bytes), n: num(d.denied_dirs || 0, 0) }))}</p>` : ""}
         <h4 class="sub-head" style="margin-top:14px"><span>${esc(t("st.caches"))}</span></h4>
         ${clean ? `<div class="fix-list" style="margin-bottom:10px">${fixRow(s, clean, { heading: "h5" })}</div>` : ""}
         <div class="bar-list">${ordered.map((c2) => `<div class="row" style="${c2.lvl ? "padding-left:16px" : ""}"><span class="lab" title="${esc(`${c2.label} ${c2.path}`)}">${c2.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(c2.label.replace(/ \(total\)$/, ""))}${/\(total\)/.test(c2.label) ? ` <span class="muted">${esc(t("st.cacheTotal"))}</span>` : ""} <span class="muted mono small">${esc(c2.path)}</span></span><span class="val">${bytes(c2.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(c2.bytes / maxCache) * 100}%"></div></div></div>`).join("")}</div>
@@ -904,7 +999,27 @@ function storage(s, root) {
   $("#st-trend").style.gridColumn = sideCount === 2 ? "" : "1 / -1";
   $("#st-side").style.gridColumn = sideCount === 2 ? "" : "1 / -1";
   $("#st-side").hidden = sideCount === 0;
+  fitTrend();
   bindGo(root);
+}
+
+/** Match the free-space chart to the stacked cards beside it (see `storage`). */
+function fitTrend() {
+  const side = $("#st-side"), trend = $("#st-trend"), line = $("#st-trend-line");
+  const cur = storage._trendH || 230;
+  // Measure only once the chart is drawn at the current height (it draws after its data loads).
+  const svg = line.querySelector("svg.axis");
+  if (!svg || Number(svg.getAttribute("height")) !== cur) return;
+  let want = 230;
+  if (window.innerWidth > 980 && !side.hidden && side.style.gridColumn === "") {
+    want = Math.round(Math.max(150, Math.min(340, cur + naturalHeight(side) - naturalHeight(trend))));
+  }
+  // Small differences are left alone, so the chart does not redraw on every poll;
+  // the next refresh draws it at the new height.
+  if (Math.abs(want - cur) > 12) {
+    storage._trendH = want;
+    line._key = null;
+  }
 }
 
 /**
@@ -943,8 +1058,8 @@ const heat = (c) => t(c >= 90 ? "hw.hot" : c >= 70 ? "hw.warm" : "hw.normal");
 
 function memory(s, root) {
   if (!root.querySelector("#mem-main")) {
-    root.innerHTML = `<div class="grid cols-3"><div class="card" id="mem-main"></div><div class="card span-2" id="mem-hist"></div></div>
-      <div class="grid cols-2 section-gap"><div class="card" id="mem-win"></div><div class="card" id="mem-wsl"></div></div>
+    root.innerHTML = `<div class="grid cols-3"><div class="card" id="mem-main"></div><div class="stack span-2" id="mem-right"><div class="card" id="mem-hist"></div></div></div>
+      <div class="grid cols-2 section-gap" id="mem-row2"><div class="card" id="mem-win"></div><div class="card" id="mem-wsl"></div></div>
       <div class="grid cols-2 section-gap"><div class="card" id="mem-cfg"></div><div class="card fill-col" id="mem-cpu"></div></div>
       <div class="card section-gap" id="mem-cpu-hist"></div>
       <div class="card section-gap" id="mem-procs"></div>`;
@@ -968,12 +1083,13 @@ function memory(s, root) {
   // The chart is as tall as the gauge card beside it allows (title and legend keep their room).
   const memH = window.innerWidth > 980 ? Math.max(250, $("#mem-main").offsetHeight - 120) : 250;
   $("#mem-hist-title").textContent = memTitle;
+  let memDrawn;
   if (vm) {
-    histChart($("#mem-hist-line"), "vmmem.ws,wsl.mem.used,host.mem.available", [{ key: "vmmem.ws", name: t("mv.vmmemSeries") }, { key: "wsl.mem.used", name: t("mv.wslRealSeries") }, { key: "host.mem.available", name: t("mv.hostAvailSeries", { host }) }], { height: memH, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
+    memDrawn = histChart($("#mem-hist-line"), "vmmem.ws,wsl.mem.used,host.mem.available", [{ key: "vmmem.ws", name: t("mv.vmmemSeries") }, { key: "wsl.mem.used", name: t("mv.wslRealSeries") }, { key: "host.mem.available", name: t("mv.hostAvailSeries", { host }) }], { height: memH, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
   } else {
     const series = [{ key: "host.mem.in_use", name: t("mv.inUseSeries") }, { key: "host.mem.available", name: t("mv.availSeries") }];
     if (w.swap_total) series.push({ key: "host.swap.used", name: t("mv.swapSeries") });
-    histChart($("#mem-hist-line"), series.map((x) => x.key).join(","), series, { height: memH, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
+    memDrawn = histChart($("#mem-hist-line"), series.map((x) => x.key).join(","), series, { height: memH, fmt: (v) => bytes(v), kind: "bytes", label: memTitle });
   }
 
   // A stat: label, value, optional plain-language line under it, source on hover.
@@ -1036,15 +1152,16 @@ function memory(s, root) {
       <div class="table-wrap"><table class="t"><tbody>${keys.map((k) => `<tr><td>${esc(keyLabel(k))}</td><td><span data-label="${esc(keyLabel(k))}" ${src(t("mv.keySrc", { key: k, section: p[`${k}__section`] || "wsl2" }), m.ts)}>${p[k] ? `<b>${esc(p[k])}</b>` : `<span class="muted">${esc(t("mv.notSet", { v: defaults[k] }))}</span>`}</span></td></tr>`).join("")}</tbody></table></div>
       <div class="small muted" style="margin-top:8px">${t("mv.effRead", { v: esc(bytes(m.wsl_total_effective)) })}${m.wsl_memory_configured ? esc(t("mv.configured", { v: bytes(m.wsl_memory_configured) })) : ""}</div>
       ${advice.length ? `<div class="fix-list" style="margin-top:12px">${advice.map((r) => fixRow(s, r)).join("")}</div>` : ""}
-      ${s.extras?.history_hours < 24 ? `<div class="muted small" style="margin-top:8px">${esc(t("mv.adviceWait", { n: num(s.extras?.history_hours || 0, 1) }))}</div>` : ""}`);
+      ${s.extras?.history_hours < 24 ? `<div class="muted small" style="margin-top:8px">${esc(t("mv.adviceWait", { have: histSpan(s.extras?.history_hours) }))}</div>` : ""}`);
   }
   // Without the WSL cards the host card pairs with CPU (no lone full-width cards).
   const pairCpu = !guest && !feat("wsl", s);
-  const winRow = $("#mem-win").parentElement, cpuEl = $("#mem-cpu");
+  const winRow = $("#mem-row2"), cpuEl = $("#mem-cpu");
   if (pairCpu && cpuEl.parentElement !== winRow) winRow.appendChild(cpuEl);
   if (!pairCpu && cpuEl.parentElement === winRow) $("#mem-cfg").parentElement.appendChild(cpuEl);
   $("#mem-cfg").parentElement.hidden = pairCpu;
-  $("#mem-win").style.gridColumn = guest || pairCpu ? "" : "1 / -1";
+  memLayout();
+  memDrawn?.then(memLayout);
 
   // A round without CPU numbers (helper restarting) keeps the last good reading
   // instead of drawing an empty card; before the first one the card says it waits.
@@ -1079,7 +1196,7 @@ function memory(s, root) {
   const count = (n) => (n === 1 ? t("mv.procs1") : t("mv.procsN", { n: num(n, 0) }));
   // App (process count under it) | the one value the table is sorted by.
   // `other` is the remainder row: [label, value html] (the difference to the total).
-  const tbl = (rows, val, head, other) => `<div class="table-wrap"><table class="t stackable" data-raw><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num">${esc(head)}</th></tr></thead><tbody>
+  const tbl = (rows, val, head, other, tip = "") => `<div class="table-wrap"><table class="t stackable" data-raw><thead><tr><th>${esc(t("mv.col.app"))}</th><th class="num"${tip ? ` title="${esc(tip)}"` : ""}>${esc(head)}</th></tr></thead><tbody>
     ${(rows || []).slice(0, 10).map((r) => `<tr><td class="s-main"><div>${appName(r)}</div><div class="muted small">${esc(count(r.count))}</div></td><td class="num s-val">${val(r)}</td></tr>`).join("")}
     ${other ? `<tr><td class="muted s-main">${esc(other[0])}</td><td class="num muted s-val">${other[1]}</td></tr>` : ""}</tbody></table></div>`;
   // The totals include everything else (other processes, the system, boost scaling).
@@ -1091,8 +1208,26 @@ function memory(s, root) {
     <div class="grid cols-2"><div><h4 class="sub-head">${esc(t("mv.byMemory"))}</h4>${tbl(memRows, (r) => bytes(r.private_ws), t(win ? "mv.col.mem" : "mv.col.memRss"), restMem != null && restMem > 0
       ? [t("mv.otherMem", { host }), `<span data-label="${esc(t("mv.otherMem", { host }))}" data-note="${esc(t("mv.otherMemNote", { host, total: bytes(w.in_use) }))}" ${src(t("mv.otherSrc"), m.ts)}>${bytes(restMem)}</span>`] : null)}</div>
       <div><h4 class="sub-head">${esc(t("mv.byCpu"))}</h4>${tbl(cpuRows, (r) => pct(r.cpu), t("mv.col.cpu"), restCpu != null && restCpu >= 0.5
-      ? [t("mv.otherCpu", { host }), `<span data-label="${esc(t("mv.otherCpu", { host }))}" data-note="${esc(t(win ? "mv.otherCpuNoteWin" : "mv.otherCpuNote", { host, total: pct(cpu.host_total) }))}" ${src(t("mv.otherSrc"), cpu.ts)}>${pct(restCpu)}</span>`] : null)}</div></div>`);
+      ? [t("mv.otherCpu", { host }), `<span data-label="${esc(t("mv.otherCpu", { host }))}" data-note="${esc(t(win ? "mv.otherCpuNoteWin" : "mv.otherCpuNote", { host, total: pct(cpu.host_total) }))}" ${src(t("mv.otherSrc"), cpu.ts)}>${pct(restCpu)}</span>`] : null, t("cpu.unitTip"))}</div></div>`);
   bindGo(root);
+}
+
+/**
+ * While the memory history is still collecting (a new install), its card
+ * shrinks to its one line and the host card stacks under it beside the gauge,
+ * so neither card is a tall box with one sentence in it (R1). The card left
+ * alone in the next row takes the full row.
+ */
+function memLayout() {
+  const right = $("#mem-right"), row2 = $("#mem-row2"), winEl = $("#mem-win"), hist = $("#mem-hist");
+  if (!right || !row2) return;
+  const collecting = window.innerWidth > 980 && !!$("#mem-hist-line .empty-chart");
+  if (collecting && winEl.parentElement !== right) right.appendChild(winEl);
+  if (!collecting && winEl.parentElement !== row2) row2.prepend(winEl);
+  winEl.style.gridColumn = "";
+  const cards = [...row2.children].filter((x) => !x.hidden);
+  cards.forEach((x) => (x.style.gridColumn = cards.length === 1 ? "1 / -1" : ""));
+  row2.hidden = cards.length === 0;
 }
 
 /** Processes whose full command is open (by PID). */
@@ -1142,7 +1277,9 @@ function processes(s, root) {
   const cur = procOpts.distro || s.distro;
   const note = procData?.snapshot ? t("pr.snapshot") : t("pr.live");
   // Say whose processes these are; the picker only shows with a choice to make.
-  setHTML($("#pr-scope"), esc(feat("guest", s) ? t("pr.scopeWsl", { distro: cur || "WSL", host: hostName(s) }) : t("pr.scope", { host: hostName(s) })));
+  // One CPU unit on every page: the share of the whole machine, like Task Manager.
+  const unit = t("cpu.unitLine", { n: procData?.ncpu || s.cpu?.cores?.length || 1 });
+  setHTML($("#pr-scope"), esc(`${feat("guest", s) ? t("pr.scopeWsl", { distro: cur || "WSL", host: hostName(s) }) : t("pr.scope", { host: hostName(s) })} ${unit}`));
   setHTML($("#pr-tools"), `
     ${running.length > 1 ? `<div class="seg" role="group" aria-label="${esc(t("pr.distro"))}">${running.map((d) => `<button type="button" data-distro="${esc(d.name)}" aria-pressed="${d.name === cur}">${esc(d.name)}</button>`).join("")}</div>` : ""}
     <input class="input" id="pr-q" type="search" placeholder="${esc(t("pr.search"))}" aria-label="${esc(t("pr.searchLabel"))}" value="${esc(procOpts.q)}">
@@ -1159,16 +1296,21 @@ function drawTable(s) {
   if (!procData) return setHTML(el, `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("pr.list") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(8)}`);
   if (!procData.available) return setHTML(el, unavailable(procData, t("pr.list")));
   const q = procOpts.q.toLowerCase();
-  let rows = procData.rows.filter((r) => !q || `${r.name} ${r.user} ${r.cmd} ${r.pid}`.toLowerCase().includes(q));
-  if (procOpts.flagged) rows = rows.filter((r) => r.flags?.length);
+  // The daemon reports % of one core (like ps); shown as % of the whole machine,
+  // the same unit as the CPU card and Memory → Top processes.
+  const ncpu = procData.ncpu || s.cpu?.cores?.length || 1;
+  const share = (v) => (v || 0) / ncpu;
+  let rows = procData.rows.map((r) => ({ ...r, cpu: share(r.cpu), spark_cpu: r.spark_cpu?.map(share) }))
+    .filter((r) => !q || `${r.name} ${r.user} ${r.cmd} ${r.pid}`.toLowerCase().includes(q));
   const flagged = procData.rows.filter((r) => r.flags?.length);
+  if (procOpts.flagged) rows = rows.filter((r) => r.flags?.length);
   const anyFlag = flagged.length > 0;
-  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `<span data-raw>${esc(r.name)} (${r.pid})</span>: ${esc(r.flags.map(flagLabel).join(", "))}`).join(" · ")}</span></div>` : "");
+  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `<span data-raw>${esc(r.name)} (${r.pid})</span>: ${r.flags.map(flagText).join(", ")}`).join(" · ")}</span></div>` : "");
   if (!rows.length) {
     return setHTML(el, stateBox(procOpts.flagged ? icon.healthy : icon.info, t(procOpts.flagged ? "pr.noneFlagged" : "pr.noMatch"), procOpts.flagged ? t("pr.flagsExplain") : ""));
   }
   const key = procOpts.sort, dir = procOpts.dir;
-  const th = (k, l, n, tip = "") => {
+  const th = (k, l, n, tip = k === "cpu" ? t("cpu.unitTip") : "") => {
     const sorted = key === k ? (dir > 0 ? "ascending" : "descending") : "none";
     return `<th class="sortable ${n ? "num" : ""}" aria-sort="${sorted}"${tip ? ` title="${esc(tip)}"` : ""}><button type="button" data-sort="${k}" aria-label="${esc(t("pr.sortBy", { col: l }))}">${esc(l)}${key === k ? (dir > 0 ? " ↑" : " ↓") : ""}</button></th>`;
   };
@@ -1191,21 +1333,27 @@ function drawTable(s) {
   rows = [...rows].sort(cmp);
   const shown = rows.slice(0, 400);
   // One scale per column: CPU 0-100 % (or above, with several cores), memory up to the column max.
-  const cpuMax = Math.max(100, ...shown.flatMap((r) => r.spark_cpu || [0]));
+  const cpuMax = 100;
   const rssMax = Math.max(1, ...shown.flatMap((r) => r.spark_rss || [0]));
   // Name, CPU and memory first, so they stay on screen on a phone.
   // The command takes whatever width is left (td.grow) and is cut with an ellipsis,
   // so the table never gets wider than its card; long headers wrap.
   setHTML(el, `<table class="t wrap-head"><thead><tr>${th("name", t("pr.col.name"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th>${th("pid", t("pr.col.pid"), 1)}${th("user", t("pr.col.user")).replace('<th class="sortable ', '<th class="c-user sortable ')}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cmd"))}</th>${flagsTh}</tr></thead><tbody>
-    ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td title="${esc(r.name)}"><b>${esc(r.name)}</b>${r.state === "Z" ? " " + pill("watch", t("flag.zombie")) : ""}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${num(r.mem_pct, 1)}</td>
+    ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td title="${esc(r.name)}"><b>${esc(r.name)}</b>${r.state === "Z" && !r.flags?.includes("zombie") ? ` <span title="${esc(t("flag.zombieTip"))}">${pill("watch", t("flag.zombie"))}</span>` : ""}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${num(r.mem_pct, 1)}</td>
       <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax, w: 56 }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax, w: 56 }) : ""}</td>
       <td class="num mono">${r.pid}</td><td class="c-user">${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
-      <td class="mono grow">${r.cmd ? `<button type="button" class="cell-btn ${openCmds.has(String(r.pid)) ? "open" : "ellipsis"}" data-cmd="${r.pid}" aria-expanded="${openCmds.has(String(r.pid))}" title="${esc(openCmds.has(String(r.pid)) ? "" : r.cmd)}">${esc(r.cmd)}</button>` : ""}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => pill("watch", flagLabel(f))).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
+      <td class="mono grow">${r.cmd ? `<button type="button" class="cell-btn ${openCmds.has(String(r.pid)) ? "open" : "ellipsis"}" data-cmd="${r.pid}" aria-expanded="${openCmds.has(String(r.pid))}" title="${esc(openCmds.has(String(r.pid)) ? "" : r.cmd)}">${esc(r.cmd)}</button>` : ""}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => `<span title="${esc(flagTip(f))}">${pill("watch", flagLabel(f))}</span>`).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
 }
 
 function flagLabel(f) {
   return ["zombie", "mem_rising", "cpu_high"].includes(f) ? t(`flag.${f}`) : f;
 }
+
+/** What a flag means, in a sentence (tooltip). */
+const flagTip = (f) => (["zombie", "mem_rising", "cpu_high"].includes(f) ? t(`flag.${f}Tip`) : "");
+
+/** A flag in words with its meaning on hover and focus. */
+const flagText = (f) => `<span class="has-tip" title="${esc(flagTip(f))}">${esc(flagLabel(f))}</span>`;
 
 // ---------- hardware (battery, disks, temperature) ----------
 /** Battery chemistry codes from the firmware, in words. */
@@ -1217,8 +1365,8 @@ function chemistry(code) {
 
 function battery(s, root) {
   if (!root.querySelector("#bt-main")) {
-    root.innerHTML = `<div class="grid row-hw"><div class="card" id="bt-main"></div><div class="card" id="bt-hist"></div></div>
-      <div class="grid cols-2 section-gap"><div class="card" id="hw-ssd"></div><div class="card" id="hw-temp"></div></div>`;
+    root.innerHTML = `<div class="grid row-hw" id="hw-row1"><div class="card" id="bt-main"></div><div class="stack" id="bt-right"><div class="card" id="bt-hist"></div></div></div>
+      <div class="grid cols-2 section-gap" id="hw-row2"><div class="card" id="hw-ssd"></div><div class="card" id="hw-temp"></div></div>`;
   }
   const b = s.battery?.data || {};
   const bat = b.batteries?.[0];
@@ -1226,6 +1374,7 @@ function battery(s, root) {
   const win = winHost(s);
   $("#bt-main").hidden = noBat;
   $("#bt-hist").hidden = noBat;
+  $("#hw-row1").hidden = noBat;
   if (!noBat) {
     if (!bat) setHTML($("#bt-main"), unavailable(s.battery, t("bt.battery")));
     else {
@@ -1270,15 +1419,19 @@ function battery(s, root) {
     // Beside the battery card the two charts share its height (R1): 100 to 140 px each.
     const side = window.innerWidth > 980 && getComputedStyle($("#bt-main").parentElement).gridTemplateColumns.split(" ").length > 1;
     const btH = side ? Math.max(100, Math.min(140, Math.floor((naturalHeight($("#bt-main")) - 150) / 2))) : 140;
-    histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: btH, fmt: (v) => pct(v), kind: "pct", label: hTitle, emptyText: t("chart.collectingBattery") });
-    histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: btH, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle, emptyText: t("chart.collectingBattery") });
+    const p1 = histChart($("#bt-line"), "battery.health", [{ key: "battery.health", name: t("bt.healthSeries") }], { height: btH, fmt: (v) => pct(v), kind: "pct", label: hTitle, emptyText: t("chart.collectingBattery") });
+    const p2 = histChart($("#bt-line2"), "battery.percent", [{ key: "battery.percent", name: t("bt.chargedSeries"), color: "var(--s2)" }], { height: btH, fmt: (v) => pct(v, 0), kind: "pct", label: cTitle, emptyText: t("chart.collectingBattery") });
+    Promise.all([p1, p2]).then(hwLayout);
   }
   const dh = s.disk_health;
   const disks = dh?.data?.disks || [];
   const TIB = 1024 ** 4;
   const tib = (v) => `${num(v / TIB, 1)} <small>TiB</small>`;
   const hstat = (k, v, sub = "", source = "") => `<div class="stat"><div class="k">${esc(k)}</div><div class="v" ${source ? src(source, dh.ts) : ""}>${v}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
-  setHTML($("#hw-ssd"), `<div class="card-head head-btn"><h3 class="card-title">${esc(t("hw.disks"))}</h3><span class="spacer"></span><span class="card-sub">${esc(dh?.ts ? t("hw.checked", { ago: ago(dh.ts) }) : t("hw.notChecked"))}</span>
+  // A failed check says what it needs ("needs smartmontools"), the same words
+  // as Scheduled checks; the body gives the cause and the one action.
+  const dhSub = dh?.status === "unavailable" && dh.reason_short ? capFirst(dh.reason_short) : dh?.ts ? t("hw.checked", { ago: ago(dh.ts) }) : t("hw.notChecked");
+  setHTML($("#hw-ssd"), `<div class="card-head head-btn"><h3 class="card-title">${esc(t("hw.disks"))}</h3><span class="spacer"></span><span class="card-sub">${esc(dhSub)}</span>
       <button class="btn sm" type="button" data-job="disk_health" data-label="${esc(t("job.ssd"))}">${icon.refresh} ${esc(t("hw.check"))}</button></div>
     ${disks.length ? disks.map((d) => {
       const h = d.nvme_health || {};
@@ -1298,9 +1451,14 @@ function battery(s, root) {
   const cpu = s.cpu;
   const temps = cpu.temps || [];
   const tempTitle = t("hw.tempTitle", { range: rangeLabel() });
-  setHTML($("#hw-temp"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.tempLoad"))}</h3><span class="spacer"></span></div>
+  // The pill and the "hot" word follow the CPU temperature alert, so the card
+  // agrees with the Hardware badge and Needs attention.
+  const hotAlert = worstAlert(s, ["cpu-temp"]);
+  const hottest = Math.max(...temps.map((z) => z.celsius), -Infinity);
+  const heatOf = (c) => (hotAlert && c === hottest ? t("hw.hot") : heat(c));
+  setHTML($("#hw-temp"), `<div class="card-head"><h3 class="card-title">${esc(t("hw.tempLoad"))}</h3><span class="spacer"></span>${hotAlert ? pill(hotAlert.level, capFirst(t("hw.hot"))) : ""}</div>
     <div class="stat-grid">
-      ${temps.map((z, i) => `<div class="stat"><div class="k">${esc(zoneName(z.zone, i, temps.length))}</div><div class="v" data-label="${esc(zoneName(z.zone, i, temps.length))}" ${src(`${win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source}: ${z.zone}`, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div><div class="s">${esc(t("hw.heatSub", { state: heat(z.celsius) }))}</div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
+      ${temps.map((z, i) => `<div class="stat"><div class="k">${esc(zoneName(z.zone, i, temps.length))}</div><div class="v" data-label="${esc(zoneName(z.zone, i, temps.length))}" ${src(`${win ? "PDH \\Thermal Zone Information(*)\\Temperature" : cpu.source}: ${z.zone}`, cpu.ts)}>${num(z.celsius, 0)}<small> °C</small></div><div class="s">${esc(t("hw.heatSub", { state: heatOf(z.celsius) }))}</div></div>`).join("") || `<div class="muted">${esc(t("hw.noCpuTemp"))}</div>`}
       <div class="stat"><div class="k">${esc(t("hw.cpuHost", { host: hostName(s) }))}</div><div class="v">${pct(cpu.host_total)}</div></div>
       ${feat("vmmem", s) ? `<div class="stat"><div class="k">${esc(t("hw.wslShare"))}</div><div class="v">${pct(cpu.wsl_share)}</div></div>` : ""}
     </div>
@@ -1311,7 +1469,30 @@ function battery(s, root) {
   // never "Collecting data" under "CPU temperature is not readable".
   if (temps.length) drawTemp();
   else loadHistory("cpu.temp").then((d) => { if ((d["cpu.temp"] || []).length >= 2 && show($("#temp-hist"), true)) drawTemp(); });
+  hwLayout();
   bindGo(root);
+}
+
+/**
+ * While both battery charts are still collecting (a new install), "Battery
+ * over time" is one line, and disk health and temperature stack under it
+ * beside the battery card instead of leaving a tall, nearly empty card (R1).
+ */
+function hwLayout() {
+  const right = $("#bt-right"), row2 = $("#hw-row2"), hist = $("#bt-hist");
+  if (!right || !row2) return;
+  const collecting = window.innerWidth > 980 && !hist.hidden && !!$("#bt-line .empty-chart") && !!$("#bt-line2 .empty-chart");
+  hist.classList.toggle("collecting", collecting);
+  for (const id of ["hw-ssd", "hw-temp"]) {
+    const el = $(`#${id}`);
+    if (collecting && el.parentElement !== right) right.appendChild(el);
+    if (!collecting && el.parentElement !== row2) row2.appendChild(el);
+  }
+  row2.hidden = row2.children.length === 0;
+  // Without a temperature chart the temperature card is one short line: it and
+  // disk health each take a full row instead of a lopsided pair (R1).
+  const short = !collecting && $("#temp-hist")?.hidden;
+  for (const id of ["hw-ssd", "hw-temp"]) $(`#${id}`).style.gridColumn = short ? "1 / -1" : "";
 }
 
 /** SSD pill: SMART critical warning, else the level of the SSD alerts (same thresholds). */
@@ -1343,7 +1524,7 @@ function actions(s, root) {
         : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : "";
       // Empty cells say "n/a"; on a phone they are left out of the stacked row.
       return `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td class="s-main">${prose(r.title)}</td><td class="s-val">${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
-      <td class="small ellipsis ${r.result ? "s-detail" : "s-empty"}" title="${esc(r.result || "")}">${r.result ? prose(r.result) : naCell()}</td>
+      <td class="small ${r.result ? "s-detail" : "s-empty"}">${r.result ? `<div class="ellipsis" title="${esc(r.result)}">${prose(r.result)}</div>${techBox(r.technical)}` : naCell()}</td>
       <td class="${btn ? "s-act" : "s-empty"}">${btn || naCell()}</td></tr>`;
     }).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
   bindGo(root);
@@ -1454,7 +1635,7 @@ function log(s, root) {
     setHTML($("#lg-table"), `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("tab.log") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(10)}`);
   } else {
     setHTML($("#lg-table"), `<table class="t stackable"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
-      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(eventLevel(e))}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}"${e.key === "job.failed" ? " data-raw" : ""}>${detail(e)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
+      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(eventLevel(e))}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}">${detail(e)}${techBox(e.technical)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
   }
   const total = data?.total ?? 0;
   const first = total ? logOpts.page * LOG_PAGE + 1 : 0;

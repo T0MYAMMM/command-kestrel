@@ -74,12 +74,18 @@ impl Host {
 
     /// Status for the footer.
     pub fn status_json(&self) -> Value {
-        match self {
+        let mut v = match self {
             Host::Helper(h) => h.status_json(),
             Host::Broken(e) => json!({"running": false, "last_error": e, "in_process": true}),
             #[allow(unreachable_patterns)]
             _ => json!({"running": true, "in_process": true}),
+        };
+        // The helper's own words stay in `last_error`; the UI shows these.
+        if let Some(e) = v["last_error"].as_str().map(crate::errors::explain) {
+            v["last_error_text"] = json!(e.text());
+            v["last_error_short"] = json!(e.short);
         }
+        v
     }
 
     /// True when the host has its own helper process (WSL).

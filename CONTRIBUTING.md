@@ -57,6 +57,10 @@ reads the page; it is a helper, not the judge: look at every screenshot too.
 | `wideTables` | R5 | a table wider than its card at 621 px and up (it scrolls sideways); on a phone only a wrapper with `data-keep` may scroll |
 | `duplicateAlerts` | | one alert shown in two rows of the notifications panel |
 | `copy` | R5 | "C::", doubled punctuation ("..", "C:."), "1 processes" / "1 seconds" |
+| `rawOutput` | R3 | tool or helper output on screen or in a tooltip: `exit 1:`, `ERROR:`, `<3>`, `accept4`, `vsock`, `timeout (`, `failed 110`, `os error 2`, "No such file or directory", `.exe:`; only a "Technical" disclosure (`details.tech-raw`), the Review dialog's command and user data (process table, folder lists) may hold it |
+| `rounding` | R5 | one metric with two roundings on one page ("22% free" beside "21.6% free", "Battery health 90%" beside "90.3% health") |
+| `statusMismatch` | | the selected tab's badge is warning or critical but no pill, row or bar on the page is; a notifications row whose look (open / closed) disagrees with its alert, or a closed row whose alert is still under Needs attention |
+| `collectingTall` | R1 | a card that only says "Collecting data" or "Waiting for the first reading" but is much taller than that line (it should shrink and let its neighbour set the height) |
 
 At 390 px `truncated` also lists text cut with only a `title` or hover tooltip
 behind it: those never open on touch, so wrap the text or give it an expand button.
@@ -68,9 +72,16 @@ behind it: those never open on touch, so wrap the text or give it an expand butt
   MCP `browser_evaluate` tool) once per tab. The page's CSP blocks injected
   `<script>` tags, so evaluate the text rather than adding a script tag.
 
+Error text: every tool, helper or system error goes through
+`crates/kestrel/src/errors.rs` (`explain`), which returns a plain cause and one
+action in both languages; the raw text travels as `technical` and is shown only
+under the "Technical" disclosure. When you add a new failure, add its pattern
+and a test there; `rawOutput` catches the ones that slip through.
+
 Run it on every tab, with the Review dialog, the "How to do it" dialog, the
 notifications panel and the palette open, at 1440, 1200, 1024 and 390 px, with
-`KESTREL_PLATFORM=wsl` and `linux`, and in both languages. Every list should be
+`KESTREL_PLATFORM=wsl` and `linux` (Linux also with a fresh, empty database in
+its first minutes and again after about ten), and in both languages. Every list should be
 empty, `balanced` true and the numbers 0; the word lists are heuristics, so
 read what they report before changing text. A hash-only URL change does not
 reload the page: reload after editing `web/`.

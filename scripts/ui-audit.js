@@ -35,6 +35,16 @@
 //   duplicateAlerts  the notifications panel shows one alert in two rows
 //   copy          R5: "::" ("C::"), doubled punctuation (".." , "C:."),
 //                 singular counts with a plural noun ("1 processes", "1 seconds")
+//   rawOutput     R3: tool or helper output shown as text or in a tooltip
+//                 ("exit 1:", "ERROR:", "<3>", "accept4", "timeout (", "failed 110",
+//                 "os error 2"); only a "Technical" disclosure may hold it
+//   rounding      R5: one metric shown with different rounding on one page
+//                 ("22% free" beside "21.6% free")
+//   statusMismatch   a tab's badge says warning/critical but no mark on the page
+//                 does; a bell row looks open while its alert is closed (or the
+//                 other way round)
+//   collectingTall   R1: a card that only says "collecting" / "waiting" but is
+//                 much taller than that one line
 (() => {
   const SKIP = ".sr-only, .src-tip, .chart-tip, .toast-zone, [hidden], dialog:not([open])";
   const visible = (el) => {
@@ -296,7 +306,7 @@
   // grid and the largest empty rectangle is measured.
   // Rows (table rows, fix rows, bar rows) count as filled across their width:
   // the space between a name and its value is not a blank area.
-  const CONTENT = "svg, img, canvas, input, select, textarea, button, .segbar, .hbar-track, .sw, .pill, .tag, .skel, pre, .badge, .chart-box > div, tr, .fix, .bar-list .row, .consumer, .maint, .attn, .hbar, .list-item, .toolbar, .pager, .state";
+  const CONTENT = ".chart-box[role=img], svg, img, canvas, input, select, textarea, button, .segbar, .hbar-track, .sw, .pill, .tag, .skel, pre, .badge, .chart-box > div, tr, .fix, .bar-list .row, .consumer, .maint, .attn, .hbar, .list-item, .toolbar, .pager, .state";
   function blankBands(root) {
     const out = [];
     const range = document.createRange();
@@ -530,6 +540,101 @@
     return [...new Set(out)];
   }
 
+  // (l) Tool or helper output on screen (the error mapper's job). Text inside a
+  // "Technical" disclosure, the Review dialog's command, the process table and
+  // folder lists is exempt; tooltips (title) count.
+  const RAW_OUT = [
+    /\bexit -?\d+:/i, /\bERROR:/, /<\d>/, /\baccept4\b/, /\bvsock\b/i, /\btimeout \(/i, /\bfailed \d+\b/i,
+    /\bos error \d+/i, /Error response from daemon/i, /\bhelper timeout\b/i, /No such file or directory/i,
+    /\.exe:/i, /\bUtil[A-Z]\w+:\d+/, /\btimeout after \d+/i, /\bstack backtrace\b/i, /\berrno\b/i,
+  ];
+  const RAW_EXEMPT = "pre, .tech-raw, .tech-line, #pr-table, .grow-scroll, .st-split .bar-list";
+  function rawOutput(root) {
+    const out = [];
+    for (const { el, txt } of visibleText(root, RAW_EXEMPT)) {
+      if (RAW_OUT.some((r) => r.test(txt))) out.push(`${label(el)}: "${txt.slice(0, 80)}"`);
+    }
+    for (const el of root.querySelectorAll("[title], [data-note], [data-info]")) {
+      if (el.closest(RAW_EXEMPT) || el.closest("[hidden]")) continue;
+      const tip = [el.getAttribute("title"), el.dataset.note, el.dataset.info].filter(Boolean).join(" ");
+      if (RAW_OUT.some((r) => r.test(tip))) out.push(`${label(el)} tooltip: "${tip.slice(0, 80)}"`);
+    }
+    return [...new Set(out)];
+  }
+
+  // (m) One metric with two roundings on one page: "22% free" and "21.6% free".
+  const METRIC = [
+    [/(\d+(?:[.,]\d+)?)\s?%\s?(free|bebas|left|tersisa)\b/gi, "free"],
+    [/\((\d+(?:[.,]\d+)?)\s?%\)/g, "free"],
+    [/(\d+(?:[.,]\d+)?)\s?%\s?(health|kesehatan)\b/gi, "health"],
+    [/(health|kesehatan(?: baterai)?)\s(\d+(?:[.,]\d+)?)\s?%/gi, "health", 2],
+  ];
+  function rounding(root) {
+    const seen = { free: [], health: [] };
+    const scopeText = visibleText(root);
+    for (const { el, txt } of scopeText) {
+      for (const [re, kind, g = 1] of METRIC) {
+        for (const m of txt.matchAll(re)) {
+          const raw = m[g].replace(",", ".");
+          seen[kind].push({ v: Number(raw), d: (raw.split(".")[1] || "").length, txt: m[0], el });
+        }
+      }
+    }
+    const out = [];
+    for (const list of Object.values(seen)) {
+      for (const a of list) for (const b of list) {
+        if (a.d >= b.d || a === b) continue;
+        // b is the coarser one: the same value once a is rounded like b?
+        const f = 10 ** b.d;
+        if (Math.round(a.v * f) / f === b.v && a.v !== b.v) out.push(`"${b.txt}" (${label(b.el)}) and "${a.txt}" (${label(a.el)})`);
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  // (n) Status marks that disagree with the alerts: the selected tab's badge
+  // level must show on the page; bell rows look open only while their alert is.
+  function statusMismatch(view) {
+    const out = [];
+    const sel = document.querySelector("[role=tab][aria-selected=true]");
+    const badge = sel?.querySelector(".badge");
+    const lvl = badge && ["critical", "watch"].find((c) => badge.classList.contains(c));
+    if (view && lvl && !sel.id.endsWith("-processes") && !sel.id.endsWith("-actions")) {
+      const marks = [...view.querySelectorAll(`.pill.${lvl}, .attn.${lvl}, .hbar-fill.${lvl}, .notif-item .d.${lvl}`)].filter(visible);
+      if (!marks.length) out.push(`tab "${sel.textContent.trim()}" has a ${lvl} badge but no ${lvl} pill or row on the page`);
+    }
+    const panel = document.querySelector("#notif:not([hidden])");
+    if (panel) {
+      const attn = [...document.querySelectorAll("#cc-brief .attn b")].map((b) => b.textContent.trim().replace(/[\d.,]+/g, "#"));
+      for (const item of panel.querySelectorAll(".notif-item[data-open]")) {
+        const title = item.querySelector("b")?.textContent.trim() || "";
+        const open = item.dataset.open === "1", looks = !item.classList.contains("closed");
+        if (open !== looks) out.push(`bell: "${title.slice(0, 50)}" ${open ? "is open but looks closed" : "is closed but looks open"}`);
+        // A closed alert must not still be listed under Needs attention.
+        if (attn.length && item.dataset.kind === "alert" && !open && attn.includes(title.replace(/[\d.,]+/g, "#"))) out.push(`bell: "${title.slice(0, 50)}" looks closed but is still in Needs attention`);
+      }
+    }
+    return out;
+  }
+
+  // (o) A card that only says "collecting data" / "waiting for the first
+  // reading" but stands much taller than that line.
+  function collectingTall(root) {
+    const out = [];
+    for (const card of root.querySelectorAll(".card")) {
+      if (!visible(card) || card.querySelector(".card")) continue;
+      const empty = [...card.querySelectorAll(".empty-chart, .state.waiting")].filter(visible);
+      if (!empty.length) continue;
+      // Only cards whose data is all "collecting": no drawn chart, table or stat.
+      if ([...card.querySelectorAll("svg.axis, table, .stat, .gauge-wrap, .fix")].some(visible)) continue;
+      const cs = getComputedStyle(card);
+      const gap = Math.round(card.getBoundingClientRect().bottom - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth) - contentBottom(card));
+      const tall = Math.max(...empty.map((e) => e.getBoundingClientRect().height));
+      if (gap > 80 || tall > 140) out.push(`${label(card)}: ${gap} px blank under a "collecting" line`);
+    }
+    return out;
+  }
+
   window.kestrelAudit = (opts = {}) => {
     const view = document.querySelector(".view:not([hidden])");
     const dlg = document.querySelector("dialog[open]");
@@ -578,6 +683,10 @@
       wideTables: wideTables(scope).slice(0, 10),
       duplicateAlerts: duplicateAlerts(),
       copy: copy(root).slice(0, 15),
+      rawOutput: rawOutput(root).slice(0, 15),
+      rounding: rounding(layer || view || root).slice(0, 10),
+      statusMismatch: statusMismatch(layer ? null : view),
+      collectingTall: collectingTall(scope).slice(0, 10),
     };
   };
   return window.kestrelAudit();

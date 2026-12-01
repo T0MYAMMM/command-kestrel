@@ -49,6 +49,9 @@ export function unixScanLabel(s = app.state) {
   return t(`st.unix.${platform(s).mode || "linux"}`);
 }
 
+/** "Folders" → "folders" inside a sentence; names that start with an acronym ("WSL folders") stay as they are. */
+const lowerFirst = (x) => (/^[A-Z]{2}/.test(x) ? x : x.charAt(0).toLowerCase() + x.slice(1));
+
 /** Seconds between approval and start (from the daemon's config). */
 export function graceSeconds(s = app.state) {
   return s?.settings?.grace_seconds ?? 6;
@@ -78,8 +81,17 @@ export async function api(path, opts = {}) {
       headers: { "Content-Type": "application/json", ...(opts.method === "POST" ? { "X-Kestrel": "1" } : {}), ...(opts.headers || {}) },
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      // Plain words for people; the daemon's own text stays on the error object.
+      const err = new Error(body.error_text || body.error || t("err.http", { code: res.status }));
+      err.technical = body.error;
+      throw err;
+    }
     return body;
+  } catch (e) {
+    // No answer at all (daemon stopped, request timed out): a sentence, not the browser's own text.
+    if (e.name === "AbortError" || e instanceof TypeError) throw new Error(t("err.network"));
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -240,12 +252,13 @@ function renderFooter(s) {
   const mem = (c.rss || 0) + (h?.private || 0);
   const every = c.sampling === "active" ? 3 : 30;
   const tech = [
-    t("footer.techCollector", { rss: bytes(c.rss), cpu: c.cpu != null ? `${num(c.cpu, 2)}%` : na() }),
+    // Its CPU in the one unit used everywhere: share of the whole machine.
+    t("footer.techCollector", { rss: bytes(c.rss), cpu: c.cpu != null ? `${num(c.cpu / (s.cpu?.cores?.length || 1), 2)}%` : na() }),
     h ? t("footer.techHelper", { host: hostName(s), private: bytes(h.private), ws: bytes(h.ws) }) : "",
     t("footer.up", { d: duration(c.uptime_s || 0) }),
   ].filter(Boolean).join(" · ");
   const helperDown = c.helper && !c.helper.in_process && !c.helper.running
-    ? `<span class="sep" aria-hidden="true"></span><span>${esc(t("footer.helper", { host: hostName(s) }))}: ${esc(c.helper.last_error || t("footer.helperDown"))}</span>` : "";
+    ? `<span class="sep" aria-hidden="true"></span><span>${esc(t("footer.helper", { host: hostName(s) }))}: ${esc(c.helper.last_error_short || t("footer.helperDown"))}</span>` : "";
   const html = `
     <span ${attr(tech, s.now)}>${t("footer.uses", { mem: `<b>${esc(bytes(mem))}</b>` })}</span>
     <span class="sep" aria-hidden="true"></span>
@@ -281,7 +294,8 @@ function renderBell(s) {
   // Warning and critical rows only (the daemon sends them as `notices`, so resolved
   // and system rows cannot push them out of view).
   const important = (s.notices ?? s.events).filter((e) => ["critical", "watch"].includes(levelClass(e.level)));
-  const unread = important.filter((e) => e.ts > seen);
+  // The dot is for news that is still true: a closed alert does not light it.
+  const unread = important.filter((e) => e.ts > seen && e.open !== false);
   const dot = document.getElementById("bell-dot");
   dot.hidden = unread.length === 0 || !document.getElementById("notif").hidden;
   dot.className = `dot ${unread.some((e) => levelClass(e.level) === "critical") ? "critical" : "watch"}`;
@@ -291,7 +305,9 @@ function renderBell(s) {
   if (panel.hidden) return;
   // One row per alert across the whole panel: the latest text and level, plus
   // "×N since HH:MM", so a flapping alert cannot fill the panel.
-  const groups = foldNotices(important);
+  // Open alerts first, then the closed ones (each group newest first).
+  const isOpen = (e) => e.open ?? (e.kind === "alert" ? !!liveAlert(e, s) : true);
+  const groups = foldNotices(important).sort((a, b) => Number(isOpen(b.e)) - Number(isOpen(a.e)));
   const items = groups.slice(0, 12).map((g) => ({ ...g.e, ref: g.e.ref || g.id, foldKey: g.key, n: g.n, first: g.first }));
   // Entries are past events: each shows when it happened and, while the alert
   // is still open, what it says now.
@@ -300,10 +316,14 @@ function renderBell(s) {
     ${items.length ? `<ul class="notif-list">${items.map((e) => {
       const l = levelClass(e.level);
       const live = e.kind === "alert" ? liveAlert(e, s) : null;
-      const now = live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</span>` : "";
+      // Closed alerts (and failed jobs that later worked) are dimmed and say
+      // when they ended; only open ones look live.
+      const open = e.open ?? (e.kind === "alert" ? !!live : true);
+      const now = open && live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</span>`
+        : !open ? `<span class="small closed-line" style="display:block">${icon.healthy}${esc(e.resolved_ts ? t("notif.resolvedAt", { time: hhmm(e.resolved_ts), ago: ago(e.resolved_ts) }) : t("notif.resolved"))}</span>` : "";
       const rep = e.n > 1 ? `<span class="rep small"><span aria-hidden="true">${esc(t("notif.repeat", { n: e.n, time: hhmm(e.first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n: e.n, time: hhmm(e.first) }))}</span></span>` : "";
-      return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}" data-go="${eventTab(e, s)}" data-fold="${esc(e.foldKey)}"><span class="d ${l}" aria-hidden="true">${statusIcon(l)}</span>
-      <span style="flex:1;min-width:0"><b>${prose(e.title)}</b>${rep}${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(levelLabel(l))}</span><span class="muted small" style="display:block"${e.key === "job.failed" ? " data-raw" : ""}>${prose(e.detail || "")}</span>${now}</span>
+      return `<li><button type="button" class="notif-item ${e.ts > seen ? "unread" : ""}${open ? "" : " closed"}" data-go="${eventTab(e, s)}" data-fold="${esc(e.foldKey)}" data-open="${open ? 1 : 0}" data-kind="${esc(e.kind)}" data-now="${open && live && live.title !== e.title ? 1 : 0}"><span class="d ${open ? l : "neutral"}" aria-hidden="true">${statusIcon(open ? l : "neutral")}</span>
+      <span style="flex:1;min-width:0"><b>${prose(e.title)}</b>${rep}${e.ts > seen ? `<span class="sr-only">, ${esc(t("notif.new"))}</span>` : ""}<span class="sr-only">, ${esc(open ? levelLabel(l) : t("notif.resolved"))}</span><span class="muted small" style="display:block">${prose(e.detail || "")}</span>${now}</span>
       <span class="muted small" style="white-space:nowrap;text-align:right">${hhmm(e.ts)}<br>${ago(e.ts)}</span></button></li>`;
     }).join("")}</ul>` : `<p class="muted small" style="margin:0">${esc(t("notif.empty"))}</p>`}`;
   if (panel._html === html) return;
@@ -461,7 +481,7 @@ export async function review(id) {
   const manual = !!plan.manual;
   const flags = [
     manual ? `<span class="pill neutral">${icon.neutral} ${esc(t("review.manual"))}</span>` : "",
-    plan.needs_admin ? `<span class="pill watch">${icon.shield} ${esc(t(winHost && !manual ? "review.admin" : "review.adminGeneric"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.noAdmin"))}</span>`,
+    plan.needs_admin ? `<span class="pill watch">${icon.shield} ${esc(t(winHost ? "review.admin" : "review.adminGeneric"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.noAdmin"))}</span>`,
     plan.needs_wsl_shutdown ? `<span class="pill critical">${icon.critical} ${esc(t("review.wslShutdown"))}</span>` : "",
     plan.reversible ? `<span class="pill healthy">${icon.undo} ${esc(t("review.reversible"))}</span>` : `<span class="pill neutral">${icon.neutral} ${esc(t("review.irreversible"))}</span>`,
     `<span class="pill ${riskClass(plan.risk)}">${statusIcon(riskClass(plan.risk))} ${esc(capFirst(riskLabel(plan.risk)))}</span>`,
@@ -573,7 +593,7 @@ function openPalette() {
     ...(s?.alerts || []).map((a) => ({ label: a.title, hint: levelLabel(a.level), run: () => go(moduleTab(a.module)) })),
     ...(s?.recommendations || []).map((r) => ({ label: t("pal.review", { title: r.title }), hint: r.est_label, run: () => review(r.id) })),
     ...(feat("scan_windows", s) ? [{ label: t("pal.scanWin"), hint: t("pal.hint.scan"), run: () => startJob("scan_windows", t("job.scanWin")) }] : []),
-    ...(feat("scan_unix", s) ? [{ label: t("pal.scanUnix", { what: unix.toLowerCase() }), hint: t("pal.hint.scan"), run: () => startJob("scan_unix", t("job.scanUnix", { what: unix })) }] : []),
+    ...(feat("scan_unix", s) ? [{ label: t("pal.scanUnix", { what: lowerFirst(unix) }), hint: t("pal.hint.scan"), run: () => startJob("scan_unix", t("job.scanUnix", { what: unix })) }] : []),
     { label: t("pal.ssd"), hint: t("pal.hint.scan"), run: () => startJob("disk_health", t("job.ssd")) },
   ];
   delete document.getElementById("modal").dataset.trigger;

@@ -249,7 +249,10 @@ a { color: inherit; }
 .hero-health .brief-title { margin-bottom: 2px; }
 /* the health panel takes the rest of the column; its bars spread over it */
 .hero-health .panel { height: 100%; display: flex; flex-direction: column; }
-.hero-health .hbars { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-around; }
+.hero-health .hbars { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-evenly; }
+/* Bars keep a steady rhythm: spare room is shared evenly in small steps
+   above, between and under them, never one wide band. */
+.hero-health .hbar { margin: 8px 0 2px; }
 /* the memory legend is a list of name ... value rows beside / under the gauge */
 .hero-right .mini-stats { grid-template-columns: minmax(0, 1fr) !important; text-align: left; gap: 0; padding-top: 4px; }
 .hero-right .mini-stats > div { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -276,6 +279,9 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .attn.watch { background: var(--warn-bg); border-color: var(--warn-line); }
 .attn.watch .ic { background: var(--warn); }
 .attn.info { background: var(--info-bg); border-color: var(--info-line); }
+/* A data source that is not answering: a plain state, not a finding. */
+.attn.neutral { background: var(--card-2); border-color: var(--line-strong); }
+.attn.neutral .ic { background: var(--card); color: var(--ink-2); border: 1px solid var(--line-strong); }
 .attn.info .ic { background: var(--info); }
 .attn.healthy { background: var(--ok-bg); border-color: var(--ok-line); }
 .attn.healthy .ic { background: var(--ok); }
@@ -358,6 +364,10 @@ a.attn:hover .txt b { text-decoration: underline; text-underline-offset: 2px; }
 .grow-scroll { flex: 1 1 0; min-height: 240px; overflow-y: auto; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
+/* A line chart's legend: key, name and latest value wrap like text on a phone. */
+.legend.lines > span { display: inline-grid; grid-template-columns: 20px minmax(0, max-content); column-gap: 5px; align-items: center; max-width: 100%; }
+.legend.lines > span.muted { display: inline-block; }
+.legend.lines .lg-txt { display: block; min-width: 0; }
 .bar-list { display: grid; gap: 7px; font-size: 12px; }
 .bar-list .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .bar-list .lab { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -510,6 +520,9 @@ pre.code { background: #1f221c; color: #e9eadf; border-radius: 12px; padding: 12
 .axis text { font-size: 12px; fill: var(--ink-3); }
 .axis text.val { fill: var(--ink-2); font-weight: 600; }
 .empty-chart { font-size: 12.5px; color: var(--ink-3); padding: 24px 0; text-align: center; }
+/* A history card that is still collecting is one line, not a tall box. */
+.card.collecting .empty-chart { padding: 6px 0 2px; text-align: left; }
+#bt-hist.collecting .chart-title, #bt-hist.collecting #bt-line2 { display: none; }
 
 /* source tooltip (hover a number, or focus/press a card's (i) button) */
 .src-tip {
@@ -540,6 +553,17 @@ pre.code { background: #1f221c; color: #e9eadf; border-radius: 12px; padding: 12
 .notif-item .rep { display: inline-block; margin-left: 6px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
 .notif-item .d { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; flex: none; color: #fff; margin-top: 1px; }
 .notif-item .d svg { width: 10px; height: 10px; }
+/* A closed alert: quieter title, grey mark, "Resolved at HH:MM" in the healthy colour. */
+.notif-item.closed b { color: var(--ink-2); font-weight: 500; }
+.notif-item.closed .d { background: var(--card-2); color: var(--ink-2); border: 1px solid var(--line-strong); }
+.notif-item .closed-line { color: var(--ok); display: flex; align-items: center; gap: 4px; }
+.notif-item .closed-line svg { width: 12px; height: 12px; flex: none; }
+/* The raw text of a tool or helper failure: only behind this "Technical" disclosure. */
+details.tech-raw { margin-top: 6px; font-size: 12px; }
+details.tech-raw summary { cursor: pointer; color: var(--ink-3); width: max-content; max-width: 100%; }
+details.tech-raw code { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--card-2); color: var(--ink-2);
+  font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 620px) { details.tech-raw summary { min-height: 44px; display: flex; align-items: center; } }
 .notif-item .d.critical { background: var(--crit); }
 .notif-item .d.watch { background: var(--warn); }
 
@@ -744,3 +768,21 @@ pre.code.steps { white-space: pre-wrap; word-break: normal; font-family: inherit
 .attn-none { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; }
 .ic-inline { display: inline-grid; place-items: center; }
 .ic-inline.healthy { color: var(--ok); }
+
+/* Legend key of a multi-series chart: the line as drawn (solid, dashed, area). */
+.legend .sw-line { display: block; }
+
+/* A card head with a button keeps the button on the title line above 620 px:
+   the sub text wraps inside its own box instead of pushing the button down. */
+@media (min-width: 621px) {
+  .card-head.head-btn:not(:has(> .pill)) { flex-wrap: nowrap; }
+  .card-head.head-btn:not(:has(> .pill)) > .card-title { min-width: 0; flex: 0 1 auto; }
+  .card-head.head-btn:not(:has(> .pill)) > .card-sub { min-width: 0; flex: 0 1 auto; text-align: right; }
+  .card-head.head-btn:not(:has(> .pill)) > .btn { flex: none; }
+}
+/* Process names never break inside a short word ("chro / me"); long names break at hyphens. */
+#pr-table td:first-child { min-width: 9ch; overflow-wrap: break-word; word-break: normal; }
+
+/* A gauge panel given extra height beside a long briefing (balanceHero) centres its content. */
+#cc-gauge[style*="min-height"] { display: flex; flex-direction: column; }
+#cc-gauge[style*="min-height"] .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }

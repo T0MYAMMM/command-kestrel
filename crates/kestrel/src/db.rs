@@ -272,7 +272,7 @@ impl Db {
         let mut scope = String::new();
         if q.activity {
             scope.push_str(
-                " AND kind <> 'system' AND NOT (kind = 'alert' AND level IN ('healthy', 'sehat'))",
+                " AND kind <> 'system' AND NOT (kind = 'alert' AND (level IN ('healthy', 'sehat') OR COALESCE(msg_key, '') = 'alert.resolved' OR title LIKE 'Resolved%' OR title LIKE 'Teratasi%'))",
             );
         }
         if q.important {
@@ -317,12 +317,72 @@ impl Db {
                     title = t;
                     detail = Some(d);
                 }
-                Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "level": r.get::<_, String>(2)?,
-                    "kind": r.get::<_, String>(3)?, "title": title, "detail": detail,
-                    "key": key, "ref": args.get("id").cloned().unwrap_or(Value::Null)}))
+                let mut level: String = r.get(2)?;
+                let mut technical = key.as_deref().and_then(|k| crate::events::technical(k, &args));
+                let mut error = key.as_deref().and_then(|k| crate::events::failure(k, &args));
+                // Rows that still hold raw tool text (older rows, unknown keys):
+                // plain words in the detail, the raw text under Technical.
+                if technical.is_none() {
+                    if let Some(d) = detail.as_deref().filter(|d| crate::errors::looks_raw(d)) {
+                        let e = crate::errors::explain(d);
+                        technical = Some(e.raw.clone());
+                        detail = Some(e.text());
+                        error = Some(e);
+                    }
+                }
+                // A failure is shown at the level of its kind (a missing optional
+                // tool or a helper that recovers is info, not a warning), so
+                // older rows agree with the card and the schedule. A failed fix
+                // keeps its own level unless the cause is harmless.
+                if let Some(e) = &error {
+                    let fix = key.as_deref().is_some_and(|k| k.starts_with("action."));
+                    if !fix || e.level == "info" {
+                        level = e.level.to_string();
+                    }
+                }
+                // A resolved alert is healthy, whatever an old row stored.
+                let kind: String = r.get(3)?;
+                let resolved_text = kind == "alert" && (title.starts_with("Resolved") || title.starts_with("Teratasi"));
+                if key.as_deref() == Some("alert.resolved") || resolved_text {
+                    level = "healthy".into();
+                }
+                // A finished scan or fix is "done" (healthy), not a teal finding.
+                let done = matches!(key.as_deref(), Some("job.done" | "action.done"))
+                    || (key.as_deref() == Some("action.script_done") && args["ok"] == true)
+                    || (key.is_none() && kind != "alert" && (title.starts_with("Done:") || title.starts_with("Selesai:")));
+                if done && level == "info" {
+                    level = "healthy".into();
+                }
+                Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "level": level,
+                    "kind": kind, "title": title, "detail": detail,
+                    "technical": technical, "error_code": error.as_ref().map(|e| e.code),
+                    "key": key, "ref": args.get("id").cloned().unwrap_or(Value::Null),
+                    "job": args.get("job").cloned().unwrap_or(Value::Null)}))
             })?;
             Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total.max(0) as u64))
         })
+    }
+
+    /// When each alert was last resolved (alert id → unix ms), from the log.
+    pub fn resolved_times(&self) -> std::collections::HashMap<String, u64> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT ts, msg_args FROM events WHERE msg_key = 'alert.resolved' ORDER BY ts DESC LIMIT 1000",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?;
+            let mut out = std::collections::HashMap::new();
+            for row in rows {
+                let (ts, args) = row?;
+                let id = args
+                    .and_then(|a| serde_json::from_str::<Value>(&a).ok())
+                    .and_then(|v| v["id"].as_str().map(String::from));
+                if let Some(id) = id {
+                    out.entry(id).or_insert(ts.max(0) as u64);
+                }
+            }
+            Ok(out)
+        })
+        .unwrap_or_default()
     }
 
     /// Store the latest result of a scan kind.
@@ -763,6 +823,11 @@ mod tests {
                     params![1_000 + i as i64, level, kind, format!("e{i}")],
                 )?;
             }
+            // Old "Resolved" rows stored as info stay in the Log too.
+            c.execute(
+                "INSERT INTO events(ts, level, kind, title, detail) VALUES (900, 'info', 'alert', 'Resolved: mem-low', 'Was a warning.')",
+                [],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -790,11 +855,11 @@ mod tests {
             }),
             ["e4", "e1"]
         );
-        assert_eq!(
-            db.events_page(&EventQuery::default()).unwrap().1,
-            6,
-            "the Log keeps every row"
-        );
+        let (all, n) = db.events_page(&EventQuery::default()).unwrap();
+        assert_eq!(n, 7, "the Log keeps every row");
+        // The old resolved row reads as a healthy "Resolved" row there.
+        let old = all.iter().find(|r| r["ts"] == 900).unwrap();
+        assert_eq!(old["level"], "healthy");
     }
 
     #[test]

@@ -27,39 +27,10 @@ fn s(v: &Value) -> String {
     pick(v)
 }
 
-/// Job errors the daemon writes itself, in both languages. A failed job stores
-/// its error in the language of that moment; these are shown in the current one
-/// (older rows too).
-const JOB_ERRORS: [(&str, &str); 4] = [
-    (
-        "smartctl not installed (install smartmontools)",
-        "smartctl belum terpasang (pasang smartmontools)",
-    ),
-    (
-        "no cleaner_script configured",
-        "cleaner_script belum diatur",
-    ),
-    (
-        "Unix folder scan is not available on Windows",
-        "Pindai folder Unix tidak tersedia di Windows",
-    ),
-    ("statvfs failed", "statvfs gagal"),
-];
-
-/// A stored job error in the current language when it is one of `JOB_ERRORS`.
-fn job_error(v: &Value) -> String {
-    let text = s(v);
-    JOB_ERRORS
-        .iter()
-        .find(|(en, id)| text == *en || text == *id)
-        .map(|(en, id)| {
-            if crate::i18n::is_id() {
-                id.to_string()
-            } else {
-                en.to_string()
-            }
-        })
-        .unwrap_or(text)
+/// A stored tool or helper error in plain words (cause + action) in the
+/// current language; the raw text is the row's `technical` value.
+fn plain_error(v: &Value) -> String {
+    crate::errors::explain(&s(v)).text()
 }
 
 fn n(v: &Value) -> f64 {
@@ -134,11 +105,11 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 "Gagal: {}",
                 job_label(a["job"].as_str().unwrap_or(""), mode)
             ),
-            job_error(&a["error"]),
+            plain_error(&a["error"]),
         ),
         "history.write_failed" => (
             tr!("Could not write history", "Riwayat tidak bisa ditulis"),
-            s(&a["error"]),
+            plain_error(&a["error"]),
         ),
         "alert.raised" => (s(&a["title"]), s(&a["detail"])),
         "alert.resolved" => {
@@ -176,7 +147,10 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 "Undone: .wslconfig restored",
                 "Dikembalikan: .wslconfig dipulihkan"
             ),
-            s(&a["backup"]),
+            tr!(
+                "Restored from the backup kept when the fix ran.",
+                "Dipulihkan dari cadangan yang disimpan saat perbaikan berjalan."
+            ),
         ),
         "action.skipped" => (
             if a["title"].is_null() {
@@ -191,11 +165,14 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
         ),
         "action.running" => (
             tr!("Running: {}", "Berjalan: {}", s(&a["title"])),
-            s(&a["command"]),
+            tr!(
+                "Started after the countdown.",
+                "Dimulai setelah hitungan mundur."
+            ),
         ),
         "action.done" => (
             tr!("Done: {}", "Selesai: {}", s(&a["title"])),
-            s(&a["result"]),
+            crate::errors::plain_result(&s(&a["result"])).0,
         ),
         "action.external" => (
             tr!(
@@ -203,11 +180,11 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 "Diserahkan ke Windows: {}",
                 s(&a["title"])
             ),
-            s(&a["result"]),
+            crate::errors::plain_result(&s(&a["result"])).0,
         ),
         "action.failed" => (
             tr!("Failed: {}", "Gagal: {}", s(&a["title"])),
-            s(&a["error"]),
+            plain_error(&a["error"]),
         ),
         "action.script_done" => (
             if a["ok"] == true {
@@ -215,10 +192,40 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
             } else {
                 tr!("Windows script failed", "Skrip Windows gagal")
             },
-            s(&a["message"]),
+            if a["ok"] == true {
+                crate::errors::plain_result(&s(&a["message"])).0
+            } else {
+                plain_error(&a["message"])
+            },
         ),
         _ => return None,
     })
+}
+
+/// The failure behind a row, for keys that carry tool or helper error text.
+pub fn failure(key: &str, a: &Value) -> Option<crate::errors::Explained> {
+    let raw = match key {
+        "job.failed" | "action.failed" | "history.write_failed" => s(&a["error"]),
+        "action.script_done" if a["ok"] != true => s(&a["message"]),
+        _ => return None,
+    };
+    Some(crate::errors::explain(&raw))
+}
+
+/// Raw text behind a row (tool output, error, command, path) for the UI's
+/// "Technical" disclosure; never part of the visible detail.
+pub fn technical(key: &str, a: &Value) -> Option<String> {
+    let t = match key {
+        "job.failed" | "action.failed" | "history.write_failed" => s(&a["error"]),
+        "action.script_done" if a["ok"] != true => s(&a["message"]),
+        "action.script_done" => crate::errors::plain_result(&s(&a["message"])).1?,
+        "action.done" | "action.external" => crate::errors::plain_result(&s(&a["result"])).1?,
+        "action.running" => s(&a["command"]),
+        "action.restored" => s(&a["backup"]),
+        "alert.raised" => s(&a["technical"]),
+        _ => return None,
+    };
+    (!t.trim().is_empty()).then_some(t)
 }
 
 /// How an activity-log row from before message keys is shown again.
@@ -503,16 +510,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_job_errors_follow_the_language() {
+    fn job_errors_are_plain_in_both_languages_with_raw_in_technical() {
         let v = json!({"job": "disk_health", "mode": "linux", "error": "smartctl not installed (install smartmontools)"});
         let d = crate::i18n::with_lang("id", || render("job.failed", &v).unwrap().1);
-        assert_eq!(d, "smartctl belum terpasang (pasang smartmontools)");
+        assert!(d.starts_with("Kesehatan disk butuh smartmontools"), "{d}");
+        let raw =
+            "docker.exe exit 1: <3>WSL (332 - ) ERROR: UtilAcceptVsock:271: accept4 failed 110";
+        let v = json!({"job": "docker_df", "error": raw});
+        let d = crate::i18n::with_lang("en", || render("job.failed", &v).unwrap().1);
+        assert!(d.starts_with("Docker Desktop did not answer."), "{d}");
+        assert_eq!(technical("job.failed", &v).as_deref(), Some(raw));
         let d = crate::i18n::with_lang("en", || {
             render("job.failed", &json!({"job": "x", "error": "boom"}))
                 .unwrap()
                 .1
         });
-        assert_eq!(d, "boom", "unknown errors stay as they are");
+        assert!(
+            d.starts_with("Something went wrong"),
+            "unknown errors get a plain cause: {d}"
+        );
+        assert_eq!(
+            failure("job.failed", &json!({"error": "boom"}))
+                .unwrap()
+                .level,
+            "watch"
+        );
+    }
+
+    #[test]
+    fn fix_rows_keep_commands_and_paths_out_of_the_detail() {
+        let run = json!({"title": "x", "command": "wsl.exe --manage Ubuntu --set-sparse true"});
+        let d = crate::i18n::with_lang("en", || render("action.running", &run).unwrap().1);
+        assert_eq!(d, "Started after the countdown.");
+        assert_eq!(technical("action.running", &run).unwrap(), run["command"]);
     }
 
     #[test]

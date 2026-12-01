@@ -47,15 +47,39 @@ impl Module {
         self.ok && !self.data.is_null()
     }
 
+    /// Status word for the API: `ok`, `pending` or `unavailable`.
+    pub fn status(&self) -> &'static str {
+        if self.ok {
+            "ok"
+        } else if self.ts == 0 {
+            "pending"
+        } else {
+            "unavailable"
+        }
+    }
+
+    /// The failure in words (`errors::explain`) while the source is failing:
+    /// `reason` stays the raw text, `reason_text` is the plain cause and
+    /// action, `reason_short` a few words, `technical` the raw text again.
+    pub fn status_json(&self) -> Value {
+        let mut v = json!({"status": self.status(), "reason": self.reason, "ts": self.ts, "source": self.source});
+        if let (false, Some(r)) = (self.ok, &self.reason) {
+            let e = crate::errors::explain(r);
+            v["reason_text"] = json!(e.text());
+            v["reason_cause"] = json!(e.cause);
+            v["reason_action"] = json!(e.action);
+            v["reason_short"] = json!(e.short);
+            v["reason_code"] = json!(e.code);
+            v["technical"] = json!(e.raw);
+        }
+        v
+    }
+
     /// JSON envelope used by the API.
     pub fn json(&self) -> Value {
-        json!({
-            "status": if self.ok { "ok" } else if self.ts == 0 { "pending" } else { "unavailable" },
-            "reason": self.reason,
-            "ts": self.ts,
-            "source": self.source,
-            "data": self.data,
-        })
+        let mut v = self.status_json();
+        v["data"] = self.data.clone();
+        v
     }
 }
 
@@ -84,5 +108,35 @@ impl State {
     /// Whether a dashboard tab polled recently (fast sampling).
     pub fn is_active(&self, window_s: u64) -> bool {
         now_ms().saturating_sub(self.last_client_ms) < window_s * 1000
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_disk_health_check_reports_cause_and_action() {
+        let m = Module::failed(
+            &Module::default(),
+            "smartctl not installed (install smartmontools)".into(),
+            "smartctl -j -a",
+        );
+        let v = crate::i18n::with_lang("en", || m.status_json());
+        assert_eq!(v["status"], "unavailable", "not 'pending' forever");
+        assert_eq!(v["reason_code"], "smartctl_missing");
+        assert!(v["reason_text"]
+            .as_str()
+            .unwrap()
+            .contains("install smartmontools"));
+        assert_eq!(
+            v["technical"],
+            "smartctl not installed (install smartmontools)"
+        );
+        let v = crate::i18n::with_lang("id", || m.status_json());
+        assert_eq!(v["reason_short"], "butuh smartmontools");
+        // A working module carries no failure fields.
+        let ok = Module::ok(json!({}), "x").status_json();
+        assert!(ok.get("reason_text").is_none());
     }
 }

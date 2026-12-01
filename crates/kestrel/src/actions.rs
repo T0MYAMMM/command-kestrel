@@ -158,7 +158,10 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
             available: !path.is_empty(),
             unavailable_reason: path
                 .is_empty()
-                .then(|| tr!("VHDX path unknown", "path VHDX tidak diketahui")),
+                .then(|| tr!(
+                    "Kestrel has not found this disk file yet; it shows up after the next storage reading.",
+                    "Kestrel belum menemukan file disk ini; muncul setelah pembacaan penyimpanan berikutnya."
+                )),
             warning: None,
             manual: false,
         });
@@ -762,11 +765,15 @@ pub fn undo(ctx: &Ctx, run_id: i64) -> Result<String, String> {
             "action",
             &Msg::new("action.restored", json!({"backup": backup})),
         );
-        return Ok(tr!("restored", "dipulihkan"));
+        return Ok(tr!(
+            "WSL's settings (.wslconfig) are back as they were.",
+            "Pengaturan WSL (.wslconfig) kembali seperti semula."
+        ));
     }
+    let _ = status;
     Err(tr!(
-        "a run with status '{status}' cannot be undone",
-        "run berstatus '{status}' tidak bisa dikembalikan"
+        "Only a fix that finished and kept a backup can be undone.",
+        "Hanya perbaikan yang selesai dan menyimpan cadangan yang bisa dikembalikan."
     ))
 }
 

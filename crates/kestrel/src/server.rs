@@ -136,9 +136,20 @@ fn handle(ctx: &Arc<Ctx>, req: Request) {
     };
     let resp = match result {
         Ok(v) => json_response(200, &v),
-        Err((code, msg)) => json_response(code, &json!({"error": msg})),
+        Err((code, msg)) => json_response(code, &error_json(&msg)),
     };
     let _ = req.respond(resp);
+}
+
+/// An API error: `error` as before, plus `error_text` for people (tool or
+/// helper output goes through the error mapper, sentences stay as they are).
+fn error_json(msg: &str) -> Value {
+    let text = if crate::errors::looks_raw(msg) {
+        crate::errors::explain(msg).text()
+    } else {
+        msg.to_string()
+    };
+    json!({"error": msg, "error_text": text})
 }
 
 fn parse_query(q: &str) -> std::collections::HashMap<String, String> {
@@ -242,12 +253,68 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "events": ctx.db.events(25).unwrap_or_default(),
         // Recent activity (no system or "Resolved" rows) and the notifications panel.
         "activity": ctx.db.events_page(&crate::db::EventQuery { limit: 40, activity: true, ..Default::default() }).map(|r| r.0).unwrap_or_default(),
-        "notices": ctx.db.events_page(&crate::db::EventQuery { limit: 60, important: true, ..Default::default() }).map(|r| r.0).unwrap_or_default(),
+        "notices": notices(ctx, &an.alerts),
         "maintenance": maintenance_json(ctx),
         "thresholds": {
             "targets": {"storage_free_pct": ctx.cfg.targets.storage_free_pct, "memory_available_pct": ctx.cfg.targets.memory_available_pct, "battery_health_pct": ctx.cfg.targets.battery_health_pct},
         },
     })
+}
+
+/// Warning and critical rows for the notifications panel. Each alert row says
+/// whether its alert is still open (`open`) and, once closed, when it was
+/// resolved (`resolved_ts`); a failed job is closed once a later run worked.
+fn notices(ctx: &Ctx, alerts: &[crate::analysis::Alert]) -> Vec<Value> {
+    let mut rows = ctx
+        .db
+        .events_page(&crate::db::EventQuery {
+            limit: 60,
+            important: true,
+            ..Default::default()
+        })
+        .map(|r| r.0)
+        .unwrap_or_default();
+    let resolved = ctx.db.resolved_times();
+    // Open = raised now, or raised and not resolved yet (an alert with a hold
+    // window stays open until its "Resolved" row is written).
+    let mut open: Vec<String> = alerts.iter().map(|a| a.id.clone()).collect();
+    open.extend(
+        ctx.open_alerts
+            .read()
+            .map(|o| o.clone())
+            .unwrap_or_default(),
+    );
+    mark_open(&mut rows, &open, &resolved, |job| {
+        ctx.db.task(job).map(|t| (t.0, t.1))
+    });
+    rows
+}
+
+/// Set `open` / `resolved_ts` on notice rows (see [`notices`]).
+fn mark_open(
+    rows: &mut [Value],
+    open_ids: &[String],
+    resolved: &std::collections::HashMap<String, u64>,
+    task: impl Fn(&str) -> Option<(u64, String)>,
+) {
+    for r in rows.iter_mut() {
+        let ts = r["ts"].as_u64().unwrap_or(0);
+        if let Some(id) = r["ref"].as_str().map(String::from) {
+            let open = open_ids.contains(&id);
+            r["open"] = json!(open);
+            if !open {
+                r["resolved_ts"] = json!(resolved.get(&id).copied().filter(|t| *t >= ts));
+            }
+        } else if let Some(job) = r["job"].as_str().map(String::from) {
+            if let Some((last, status)) = task(&job) {
+                let open = status != "ok" || last < ts;
+                r["open"] = json!(open);
+                if !open {
+                    r["resolved_ts"] = json!(last);
+                }
+            }
+        }
+    }
 }
 
 /// Compact payload for the desktop widget. Passive: never switches the
@@ -260,7 +327,7 @@ fn desk(ctx: &Ctx) -> Value {
 }
 
 fn status_only(m: &crate::state::Module) -> Value {
-    json!({"status": if m.ok { "ok" } else if m.ts == 0 { "pending" } else { "unavailable" }, "reason": m.reason, "ts": m.ts, "source": m.source})
+    m.status_json()
 }
 
 fn maintenance_json(ctx: &Ctx) -> Value {
@@ -272,10 +339,22 @@ fn maintenance_json(ctx: &Ctx) -> Value {
         .into_iter()
         .map(|(task, label, hours)| {
             let last = ctx.db.task(task);
+            // Older rows stored the status in Indonesian ("gagal").
+            let status = last.as_ref().map(|l| if l.1 == "ok" { "ok".to_string() } else if l.1 == "gagal" { "failed".to_string() } else { l.1.clone() });
+            // A failure in words (cause + action), the raw text under Technical.
+            let error = last
+                .as_ref()
+                .filter(|l| l.1 != "ok")
+                .map(|l| crate::errors::explain(&l.3).json());
+            let message = match (&error, &last) {
+                (Some(e), _) => Some(e["text"].as_str().unwrap_or("").to_string()),
+                (None, Some(l)) => Some(l.3.clone()),
+                _ => None,
+            };
             json!({
                 "task": task, "label": label, "every_hours": hours,
-                "last_run": last.as_ref().map(|l| l.0), "status": last.as_ref().map(|l| l.1.clone()),
-                "duration_ms": last.as_ref().map(|l| l.2), "message": last.as_ref().map(|l| l.3.clone()),
+                "last_run": last.as_ref().map(|l| l.0), "status": status, "error": error,
+                "duration_ms": last.as_ref().map(|l| l.2), "message": message,
                 "next_run": if hours == 0 { None } else { Some(last.as_ref().map(|l| l.0 + hours * 3_600_000).unwrap_or(first_run)) },
                 "running": jobs.iter().any(|j| j == task),
             })
@@ -307,6 +386,18 @@ fn runs_named(ctx: &Ctx, limit: u32, plans: &[actions::Plan]) -> Vec<Value> {
             .or_else(|| crate::events::old_text(r["title"].as_str().unwrap_or("")));
         if let Some(n) = name {
             r["title"] = Value::String(n);
+        }
+        // The result in words; tool output, errors, paths and keys go to Technical.
+        if let Some(raw) = r["result"].as_str().map(String::from) {
+            let failed = r["status"] == "failed";
+            let (text, tech) = if failed {
+                let e = crate::errors::explain(&raw);
+                (e.text(), Some(e.raw))
+            } else {
+                crate::errors::plain_result(&raw)
+            };
+            r["result"] = json!(text);
+            r["technical"] = json!(tech);
         }
     }
     runs
@@ -371,19 +462,27 @@ fn processes(
                 })
             })
             .unwrap_or(false);
+        // A distro that is off or does not answer: plain cause + action, the
+        // raw wsl.exe text under Technical.
+        let failed = |raw: String| {
+            let e = crate::errors::explain(&raw);
+            json!({"distro": distro, "available": false, "reason": raw, "reason_text": e.text(), "technical": e.raw})
+        };
         if !running {
-            return Ok(
-                json!({"distro": distro, "available": false, "reason": tr!("distro is not running", "distro tidak berjalan")}),
-            );
+            return Ok(failed(tr!(
+                "distro is not running",
+                "distro tidak berjalan"
+            )));
         }
-        return wsl::ps_in(&distro)
+        return Ok(wsl::ps_in(&distro)
             .map(|mut v| {
                 v["distro"] = json!(distro);
                 v["available"] = json!(true);
                 v["snapshot"] = json!(true);
+                v["ncpu"] = json!(ncpu());
                 v
             })
-            .map_err(|e| (500, e));
+            .unwrap_or_else(failed));
     }
     let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(500);
     let p = ctx.procs.lock().map_err(|e| (500, e.to_string()))?;
@@ -396,7 +495,17 @@ fn processes(
     v["groups"] = p.groups_json(40);
     v["distro"] = json!(distro);
     v["available"] = json!(true);
+    v["ncpu"] = json!(ncpu());
     Ok(v)
+}
+
+/// Logical processors this process sees. Per-process `cpu` is % of one core
+/// (as `ps` and `top` report it); the UI divides by this to show the share of
+/// the whole machine, the unit used everywhere else.
+fn ncpu() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 /// `GET /api/events` parameters: `from`, `to` (unix ms), `kind`, `offset`,
@@ -510,6 +619,34 @@ fn serve_static(ctx: &Ctx, req: Request, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_say_whether_their_alert_is_still_open() {
+        let mut rows = vec![
+            json!({"ts": 1_000, "ref": "storage-full-soon", "kind": "alert"}),
+            json!({"ts": 2_000, "ref": "mem-low", "kind": "alert"}),
+            json!({"ts": 3_000, "job": "docker_df", "kind": "scan"}),
+            json!({"ts": 4_000, "job": "disk_health", "kind": "scan"}),
+        ];
+        let resolved =
+            std::collections::HashMap::from([("storage-full-soon".to_string(), 5_000u64)]);
+        let task = |job: &str| match job {
+            "docker_df" => Some((9_000, "ok".to_string())),
+            _ => Some((4_000, "failed".to_string())),
+        };
+        mark_open(&mut rows, &["mem-low".to_string()], &resolved, task);
+        // Closed alert: not open, with the time it was resolved.
+        assert_eq!(rows[0]["open"], false);
+        assert_eq!(rows[0]["resolved_ts"], 5_000);
+        // Still raised now: open, no resolved time.
+        assert_eq!(rows[1]["open"], true);
+        assert!(rows[1].get("resolved_ts").is_none());
+        // A failed job that later worked is closed at that run.
+        assert_eq!(rows[2]["open"], false);
+        assert_eq!(rows[2]["resolved_ts"], 9_000);
+        // Still failing: open.
+        assert_eq!(rows[3]["open"], true);
+    }
 
     #[test]
     fn host_check() {

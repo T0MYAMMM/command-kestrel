@@ -21,6 +21,7 @@ mod config;
 mod ctx;
 mod db;
 mod desk;
+mod errors;
 mod events;
 mod helper;
 mod host;
@@ -168,6 +169,21 @@ fn build_ctx(cfg: Config, mode: Mode) -> Result<Arc<Ctx>, String> {
                 "disk_health" => st.disk_health = m,
                 _ => st.cleaner = m,
             }
+        }
+    }
+    // A disk health check that failed last time (smartctl missing…) shows that
+    // failure after a restart, not "waiting for the first reading" until the
+    // next daily run.
+    if let Some((ts, status, _, message)) = db.task("disk_health") {
+        if status != "ok" && !st.disk_health.has() {
+            st.disk_health = Module {
+                ok: false,
+                reason: Some(message),
+                ts,
+                data: st.disk_health.data.clone(),
+                source: "disk health".into(),
+                ok_once: false,
+            };
         }
     }
     let extras = collector::extras_from_db(&db, util::now_ms());

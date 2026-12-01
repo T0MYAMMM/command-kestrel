@@ -58,7 +58,7 @@ computed from the hex values.
 | watch (label "Warning" / "Perlu dicek") | `--warn #b07613` | `--warn-ink #8a5a06` | `#fbefd4` / `#efd8a3` | look soon | alerts, needs-admin, pending runs, a health bar below its aim | neutral facts |
 | info | `--info #2c7a80` | `--info-ink #24666b` | `#dcecec` / `#b9d8d8` | a **finding**: something you could do (space to free, unused swap) | findings, focus ring | stopped, cancelled, off |
 | healthy | `--ok #3e5c3a` | `--ok #3e5c3a` | `#e2eadc` / `#c3d3bb` | fine, done, resolved | resolved alerts, done runs, running distros | ordinary labels |
-| neutral | (`--ink-2`) | `--ink-2` | `--card-2` / `--line-strong` | a plain state | stopped, off, cancelled, reverted, in use, system log rows ("Kestrel started") | anything that needs attention |
+| neutral | (`--ink-2`) | `--ink-2` | `--card-2` / `--line-strong` | a plain state | stopped, off, cancelled, reverted, in use, system log rows ("Kestrel started"), a data source that is not answering ("Host storage unavailable"), a failure that needs nothing from you (missing optional tool, helper that recovers), closed alerts in the notifications | anything that needs attention |
 
 Status is never colour alone: every pill has an icon and a label.
 
@@ -163,8 +163,8 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   per row (on the meta line), never again in the summary.
 - **Fix row ("Suggested fixes"), one structure everywhere** (Command center,
   Suggested fixes tab, the WSL settings card): icon | title with its chips
-  ("Frees the most", "Stops WSL", "Admin (UAC)" for every fix that needs admin
-  rights, manual ones included, "you do this by hand") on the same line, optional summary, **one meta line** "estimate · risk · can / cannot
+  ("Frees the most", "Stops WSL", "Needs admin (UAC)" (the Review dialog's own
+  words) for every fix that needs admin rights, manual ones included, "you do this by hand") on the same line, optional summary, **one meta line** "estimate · risk · can / cannot
   be undone", the plan's own `warning` | **one button on the right, centred on
   the row** (full width under 620px). The highlighted (largest) fix only changes
   the tint and takes the one dark button; it has no separate facts grid.
@@ -218,6 +218,13 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   "now"); times are HH:MM in every language; y axis from zero with rounded ticks (0/25/50/75/100 %, whole GiB
   steps, 20 °C steps); `role="img"` with the title and latest values as its
   name; column charts print each value when there are 10 columns or fewer.
+  With several series each has its own stroke, not only its own grey: the
+  first solid, the second dashed, the third a light area with a thin line; the
+  legend draws the same strokes and ends each entry with its latest value.
+  A history card that is still collecting is one line tall ("Collecting data
+  (12 min so far)…"); beside a taller card it stacks with the next card
+  (Memory: the host card; Hardware: disk health and temperature) so no card is
+  a tall box with one sentence in it.
   Y-axis labels sit in a gutter left of the plot (measured per chart), so no
   line or dot crosses them; axis text is 12 px. The daily-change chart waits
   for two days of changes ("Needs at least two days of history").
@@ -231,21 +238,46 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   number is `aria-hidden`; screen readers hear "Starts in 6 seconds. Press
   Cancel to stop it." once.
 - **Notifications:** only warning and critical events; the dot is coral when an
-  unread critical exists, amber otherwise. Entries are past events with their
-  time; while the alert is still open and says something else, a "Now: …" line
-  shows the live text. "● = new since you last looked" explains the dots; the
+  unread critical exists, amber otherwise (closed alerts never light it).
+  Entries are past events with their time; while the alert is still open and
+  says something else, a "Now: …" line shows the live text. A closed alert
+  (resolved, or a failed job that later worked) is listed after the open ones,
+  with a grey mark, a quieter title and "Resolved at HH:MM (3 h ago)"; the
+  daemon sends `open` and `resolved_ts` per row (open = raised now or not yet
+  resolved). "● = new since you last looked" explains the dots; the
   baseline stays fixed while the panel is open. Each item is a button that
   opens its tab; "Open the log" for the rest. **One row per alert id** across
   the whole panel (older rows without an id take the id of a row with the
   same title shape): the latest text and level plus "×4 since 19:02". The
   daemon sends warning and critical rows as `notices`, so resolved and system
   rows never push them out of view.
+- **Errors:** every tool, helper or system error (docker.exe, wsl.exe, smartctl,
+  powershell.exe, helper timeouts, SQLite…) goes through one mapper
+  (`errors.rs::explain`): a plain cause and one action in both languages
+  ("Docker Desktop did not answer." + "Start Docker Desktop…, then press Check
+  Docker usage."). The raw text is sent as `technical` and shown only under a
+  closed "Technical" disclosure (Log, fix history, state boxes) or the source
+  tooltip's "Technical" line, never as the visible line, a `title` or a toast.
+  A missing optional tool or a passing hiccup is info (shown neutral), not a
+  warning; unknown errors say "Kestrel does not recognise this error" and are a
+  warning. A failed check shows the failure on its own card ("Disk health needs
+  smartmontools…" + the install command for the platform), never "waiting for
+  the first reading", and the same few words in Scheduled checks.
+- **CPU unit:** every CPU figure is the share of the whole machine (all cores
+  together, like Task Manager): the CPU card, Memory → Top processes and the
+  Processes table (the daemon's per-process value, % of one core as `ps`
+  reports it, is divided by `ncpu`). The Processes scope line says so; CPU
+  column headers carry it as a tooltip.
 - **Health bars:** the label on its own line, then "17.1% free · aim for
   20%+", then the bar: the same shape for every bar in both languages. They have their own
   hero panel ("Health"); a card pill about the same number agrees with its bar
   (the Windows memory card says "Below the 25% aim", not "Healthy"). Level from the alert
   thresholds; a bar that is fine by its alert but below its aim is amber and
-  says "below the 20% aim".
+  says "below the 20% aim" (so does the card pill about the same number, e.g.
+  "84.8 GiB free" on Storage). In a stretched hero panel the bars keep a steady
+  rhythm (spare room shared in small steps), never spread far apart. Free and
+  health percentages use one decimal everywhere (bars, gauge caption, drawing,
+  alert titles).
 - **Briefing:** storage line, memory line, then **one "Do first: …" step** for
   the worst alert (from `briefing.next`), shown as a tinted link to the tab
   where it is done. The (i) says it is made by fixed rules, no AI.
@@ -264,7 +296,8 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
   (VHDX size minus real use).
 - Pins are static and coloured by the level of that consumer's alerts. No pulse.
 - Callouts (wide screens): one per pin, name + size; consumers under 2.5 % of the
-  volume get no pin. Callouts are buttons that open Storage.
+  volume get no pin. Callouts are buttons that open Storage. The slab's pin is
+  named for what it marks: "Free space on C:" with "84.8 GiB (17.9%)".
 - **Under 620px:** callouts are hidden, pins show numbers, and a numbered legend
   list under the drawing carries the names and sizes (44px rows).
 - No other illustrations anywhere (the old category-card drawings were removed).
@@ -305,8 +338,14 @@ it against a target).
   scans; system rows such as "Kestrel started" and "Resolved" rows stay in the
   Log, from the daemon's `activity` list; repeats of one alert fold into one
   row with "×3 since 19:35", like the notifications). When the fixes are much shorter than that column, Recent activity
-  moves under the fixes with as many rows as fit (3 to 8); otherwise it takes a
-  full row. "What fills C:" is not repeated here: the drawing already shows it.
+  moves under the fixes with as many rows as fit (3 to 8); with only a few
+  events (a new install) Scheduled checks go under the fixes and Recent
+  activity under the trend, or Recent activity takes a full row: the page picks
+  whichever leaves the least blank, once the trend chart has its height, and
+  keeps it unless another arrangement is clearly better. Done scans and fixes
+  are healthy rows; the "Suggested fixes" footnote shows only when there are
+  fixes. The trend card says "Collecting data" once (with minutes under an
+  hour), not a second line above it. "What fills C:" is not repeated here: the drawing already shows it.
   Under 980px the briefing comes first.
 - **Storage:** "What fills C:" is the focal point: physical-disk line, then the
   system volume as **one stacked bar** with the same segments as the consumer
@@ -345,7 +384,8 @@ it against a target).
 - **Processes:** a scope line ("Linux processes inside Ubuntu (WSL)…" or
   "Processes on this machine"), one dense table with search, per-process /
   per-app toggle, "Only flagged" toggle (pressed state, empty state that
-  explains flags); Name, CPU, Memory first; the Flags column only when
+  explains flags; flags in words with their meaning as a tooltip, e.g. "finished,
+  not cleaned up (zombie)"); Name, CPU, Memory first; the Flags column only when
   something is flagged; sortable columns; shared-scale sparklines. The distro
   picker shows only with two or more running distros.
 - **Hardware** (tab id `battery`): battery card (health numeral, charge pill,
@@ -373,7 +413,7 @@ Format: **cause + one action**.
 | Loading | Static skeleton shaped like the tab + "Loading {tab}…" for screen readers | "Memuat {tab}…" |
 | Cannot reach daemon (10 s without an answer) | "Cannot reach kestrel at {host}." + "Start kestrel (./kestrel in the checkout, or kestrel serve) and reload this page." + Reload button; live chip "Cannot reach kestrel" | "kestrel di {host} tidak terjangkau." + "Jalankan kestrel (./kestrel di folder sumber, atau kestrel serve) lalu muat ulang halaman ini." |
 | Data went stale | live chip "No update since {time}" | "Tidak ada pembaruan sejak {time}" |
-| Module failed | "{what} is not available." + the reason from the daemon | "{what} tidak tersedia." + alasan |
+| Module failed | the mapped cause as the headline + its one action ("Disk health needs smartmontools, which is not installed." / "Install it with: …"); unknown causes: "{what} is not available." + "Kestrel does not recognise this error…"; the raw text under "Technical" | "Kesehatan disk butuh smartmontools, yang belum terpasang." / "Pasang dengan: …"; "{what} tidak tersedia." + alasan |
 | Not collected yet | "Waiting for the first reading of {what}." + "It shows up after the next collection round." | "Menunggu pembacaan pertama {what}." + "Muncul setelah putaran pengumpulan berikutnya." |
 | Docker off | "Docker Desktop is off. Start it to see image and volume use." | "Docker Desktop mati. Nyalakan untuk melihat pemakaian image dan volume." |
 | Docker on, not checked | "Not checked yet. Press Check Docker usage." | "Belum dicek. Tekan Cek pemakaian Docker." |
@@ -436,7 +476,7 @@ Format: **cause + one action**.
 | Close (close the dialog without running) | Tutup |
 | Scan | Pindai |
 | Search | Cari |
-| Alert | Peringatan |
+| Alert (event type, Log filter) | Sinyal ("Peringatan" reads as "warning", which info rows are not) |
 | Critical / Warning (id `watch`) / Info / Healthy / Neutral | Kritis / Perlu dicek / Info / Sehat / Netral |
 | Space you can free / can be freed | Ruang yang bisa dibebaskan / bisa dibebaskan |
 | Compact (a VHDX) | Padatkan / pemadatan |
@@ -538,7 +578,10 @@ every screenshot is also looked at by eye.
 - **R2 consistent components.** The same kind of item has the same structure
   and button placement everywhere: fix rows (section 6), alert rows, stat
   cards, table cards.
-- **R3 no raw identifiers as labels.** API names, ACPI and registry names,
+- **R3 no raw identifiers or tool output as labels.** Error text from tools
+  and helpers ("docker.exe exit 1: <3>WSL … accept4 failed 110", "helper
+  timeout (slow)") is never visible text or a `title`: the error mapper's plain
+  cause and action are, the raw text sits under "Technical". API names, ACPI and registry names,
   GUIDs, file paths, config keys, alert ids and process-internal names
   (`\_TZ.THM0`, `vmmemWSL`, `% Processor Utility`, `autoMemoryReclaim`,
   `C:\pagefile.sys`, `docker_data.vhdx`, `{GUID}`, `x86_64`, `mem-low`)

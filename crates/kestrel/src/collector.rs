@@ -403,8 +403,25 @@ pub fn spawn_job(ctx: &Arc<Ctx>, job: &str) -> bool {
                 }
                 Err(e) => {
                     ctx.db.mark_task(&job, "failed", ms, e);
+                    // The disk health card shows the failure (cause + action)
+                    // instead of waiting for a first reading forever.
+                    if job == "disk_health" {
+                        let prev = ctx
+                            .state
+                            .read()
+                            .map(|s| s.disk_health.clone())
+                            .unwrap_or_default();
+                        let src = if ctx.mode.windows_host() {
+                            "IOCTL_STORAGE_QUERY_PROPERTY (NVMe health log)"
+                        } else {
+                            "smartctl -j -a"
+                        };
+                        set_module(&ctx, "disk_health", Module::failed(&prev, e.clone(), src));
+                    }
+                    // A missing optional tool or a passing hiccup is info, not a warning.
+                    let level = crate::errors::explain(e).level;
                     ctx.db.event_msg(
-                        "watch",
+                        level,
                         "scan",
                         &crate::events::Msg::new(
                             "job.failed",
@@ -880,7 +897,7 @@ fn sync_alerts(ctx: &Ctx) {
                     "alert",
                     &crate::events::Msg::new(
                         "alert.raised",
-                        json!({"id": alert, "title": {"en": te, "id": ti}, "detail": {"en": de, "id": di}}),
+                        json!({"id": alert, "title": {"en": te, "id": ti}, "detail": {"en": de, "id": di}, "technical": a.technical}),
                     ),
                 );
             }

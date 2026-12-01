@@ -65,6 +65,9 @@ pub struct Alert {
     pub title: String,
     pub detail: String,
     pub source: String,
+    /// Raw tool or helper text behind a failure (the UI's "Technical" line).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub technical: Option<String>,
 }
 
 /// Everything the dashboard and the MCP tools read.
@@ -247,9 +250,10 @@ fn storage_view(st: &State, mode: Mode) -> Value {
             (
                 None,
                 String::new(),
+                // wsl.exe's own words go through the one error mapper.
                 state_row
                     .and_then(|s| s["df_error"].as_str())
-                    .map(String::from),
+                    .map(|e| crate::errors::explain(e).text()),
             )
         };
         let reclaimable = match (host, used) {
@@ -604,6 +608,7 @@ fn push(
         title,
         detail,
         source: source.to_string(),
+        technical: None,
     });
 }
 
@@ -694,7 +699,7 @@ fn alerts(
                 tr!(
                     "{vname} has {}% left",
                     "{vname} tersisa {}%",
-                    fmt_num(pct, 0)
+                    fmt_num(pct, 1)
                 ),
                 detail,
                 if mode.windows_host() {
@@ -886,7 +891,7 @@ fn alerts(
                 tr!(
                     "{host} memory down to {}% free",
                     "Memori {host} tinggal {}% bebas",
-                    fmt_num(pct, 0)
+                    fmt_num(pct, 1)
                 ),
                 detail,
                 w["source"].as_str().unwrap_or("memory"),
@@ -900,7 +905,7 @@ fn alerts(
                 tr!(
                     "{host} memory down to {}% free",
                     "Memori {host} tinggal {}% bebas",
-                    fmt_num(pct, 0)
+                    fmt_num(pct, 1)
                 ),
                 detail,
                 w["source"].as_str().unwrap_or("memory"),
@@ -1006,7 +1011,7 @@ fn alerts(
                     "battery-health",
                     "critical",
                     "battery",
-                    tr!("Battery health {}%", "Kesehatan baterai {}%", fmt_num(h, 0)),
+                    tr!("Battery health {}%", "Kesehatan baterai {}%", fmt_num(h, 1)),
                     detail,
                     st.battery.source.as_str(),
                 );
@@ -1016,7 +1021,7 @@ fn alerts(
                     "battery-health",
                     "watch",
                     "battery",
-                    tr!("Battery health {}%", "Kesehatan baterai {}%", fmt_num(h, 0)),
+                    tr!("Battery health {}%", "Kesehatan baterai {}%", fmt_num(h, 1)),
                     detail,
                     st.battery.source.as_str(),
                 );
@@ -1198,15 +1203,20 @@ fn alerts(
             if in_startup_grace(st, m) {
                 continue;
             }
+            // Plain cause + action; the helper's own words go to Technical.
+            let raw = m.reason.clone().unwrap_or_default();
             push(
                 &mut a,
                 &format!("module-{key}"),
                 "info",
                 "system",
                 tr!("{label} unavailable", "{label} tidak tersedia"),
-                m.reason.clone().unwrap_or_default(),
+                crate::errors::explain(&raw).text(),
                 &m.source,
             );
+            if let Some(last) = a.last_mut() {
+                last.technical = Some(raw);
+            }
         }
     }
     let order = |l: &str| match l {
@@ -1391,7 +1401,7 @@ pub fn resolved_subject(id: &str) -> String {
         "ssd-temp" => tr!("SSD temperature back to normal", "suhu SSD kembali normal"),
         "ssd-media" => tr!("no SSD media errors", "tidak ada error media SSD"),
         "cpu-temp" => tr!("temperature back to normal", "suhu kembali normal"),
-        _ => tr!("the alert cleared", "peringatan sudah hilang"),
+        _ => tr!("the alert cleared", "sinyal sudah hilang"),
     }
 }
 
@@ -1995,7 +2005,7 @@ mod tests {
         );
         assert_eq!(
             resolved_subject("something-new"),
-            "peringatan sudah hilang",
+            "sinyal sudah hilang",
             "unknown ids are not shown raw"
         );
         assert_eq!(resolved_subject("module-Baterai"), "Baterai tersedia lagi");

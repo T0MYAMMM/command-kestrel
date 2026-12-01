@@ -151,6 +151,9 @@ const clock = (s) => s.replace(/\b(\d{1,2})\.(\d{2})\b/g, "$1:$2");
  * the end "now"), not the first and last reading, so a 24-hour axis does not
  * read "21:31 … 21:24".
  */
+/** Stroke of each series when a chart has several: solid, dashed, light area. */
+const LOOKS = ["solid", "dash", "area"];
+
 export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, label = "", area = true, timeFmt, emptyText, span } = {}) {
   // A line needs two readings; a lone point would sit on the axis labels.
   series = series.filter((s) => s.points.length >= 2);
@@ -191,6 +194,10 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
   }
   const anchor = (i) => (xTicks.length === 1 ? "start" : i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle");
   const xl = xTicks.map((ts, i) => `<text x="${X(ts)}" y="${H - 4}" text-anchor="${anchor(i)}">${esc(endLabel(ts, i, xTicks.length))}</text>`).join("");
+  // With several series each one has its own stroke, not only its own grey:
+  // the first is solid, the second dashed, the third a light area with a thin
+  // line (DESIGN.md §6), so they stay apart on a phone and in print.
+  const look = (i) => (series.length === 1 ? "solid" : LOOKS[i] || "solid");
   const paths = series.map((s, i) => {
     if (!s.points.length) return "";
     const color = s.color || SERIES[i];
@@ -199,9 +206,12 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
     const gapMs = Math.max(600000, 5 * (steps[Math.floor(steps.length / 2)] || 0));
     const d = s.points.map((p, j) => `${j === 0 || p[0] - s.points[j - 1][0] > gapMs ? "M" : "L"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
     const last = s.points[s.points.length - 1];
-    const fill = area && series.length === 1 && !d.slice(1).includes("M")
-      ? `<path d="${d}L${X(last[0])},${Y(y0)}L${X(s.points[0][0])},${Y(y0)}Z" fill="${color}" opacity=".1"/>` : "";
-    return `${fill}<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    const lk = look(i);
+    const shaded = (area && series.length === 1) || lk === "area";
+    const fill = shaded && !d.slice(1).includes("M")
+      ? `<path d="${d}L${X(last[0])},${Y(y0)}L${X(s.points[0][0])},${Y(y0)}Z" fill="${color}" opacity="${lk === "area" ? ".22" : ".1"}"/>` : "";
+    const stroke = lk === "dash" ? ` stroke-dasharray="6 4"` : "";
+    return `${fill}<path d="${d}" fill="none" stroke="${color}" stroke-width="${lk === "area" ? 1.5 : 2}"${stroke} stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${X(last[0])}" cy="${Y(last[1])}" r="4" fill="${color}" stroke="var(--card)" stroke-width="2"/>`;
   }).join("");
   // Accessible summary: the question plus each series' latest value.
@@ -209,8 +219,16 @@ export function lineChart(box, series, { height = 160, fmt = (v) => v, kind, lab
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" class="axis" role="img" aria-label="${esc([label, latest].filter(Boolean).join(". "))}">${grid}${xl}${paths}
     <line class="xh" y1="${pad.t}" y2="${H - pad.b}" stroke="var(--ink-3)" stroke-width="1" visibility="hidden"/>
     <g class="dots"></g></svg>`;
+  // Each legend entry draws its line the way the chart does and ends with its latest value.
+  const key = (i, color) => {
+    const lk = look(i);
+    return `<svg class="sw-line" width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">${lk === "area" ? `<rect x="0" y="3" width="20" height="7" fill="${color}" opacity=".22"/>` : ""}<line x1="1" y1="${lk === "area" ? 3 : 5}" x2="19" y2="${lk === "area" ? 3 : 5}" stroke="${color}" stroke-width="${lk === "area" ? 1.5 : 2}"${lk === "dash" ? ` stroke-dasharray="5 3"` : ""} stroke-linecap="round"/></svg>`;
+  };
+  // The values are the chart's last reading (its time first), which can lag the live figures above it.
+  const lastTs = Math.max(...series.map((s) => s.points[s.points.length - 1][0]));
+  const lastAt = clock(new Date(lastTs).toLocaleString(locale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
   const legend = series.length > 1
-    ? `<div class="legend">${series.map((s, i) => `<span><i class="sw" style="background:${s.color || SERIES[i]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+    ? `<div class="legend lines"><span class="muted">${esc(t("chart.lastAt", { time: lastAt }))}</span>${series.map((s, i) => `<span>${key(i, s.color || SERIES[i])}<span class="lg-txt">${esc(s.name)} <b>${esc(fmt(s.points[s.points.length - 1][1]))}</b></span></span>`).join("")}</div>` : "";
   if (legend) box.insertAdjacentHTML("beforeend", legend);
   const svg = box.querySelector("svg");
   const xh = svg.querySelector(".xh");
