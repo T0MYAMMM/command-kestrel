@@ -789,7 +789,7 @@ pre.code.steps { white-space: pre-wrap; word-break: normal; font-family: inherit
 #cc-gauge[style*="min-height"] .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
 
 /* Per-core CPU: each core is a full 0–100 % track with its value under it. */
-.chart-box.cores { display: flex; gap: 4px; justify-content: space-between; align-items: stretch; flex: 1 1 auto; min-height: 104px; max-height: 180px; }
+.chart-box.cores { display: flex; gap: 6px; justify-content: flex-start; align-items: stretch; flex: 1 1 auto; min-height: 104px; max-height: 180px; }
 .chart-box.cores .core { flex: 1; max-width: 56px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .chart-box.cores .core-track { flex: 1; position: relative; background: var(--card-2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
 .chart-box.cores .core-fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--s1); }

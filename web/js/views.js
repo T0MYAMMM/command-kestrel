@@ -71,6 +71,8 @@ function show(el, on) {
 }
 
 const pill = (level, text) => `<span class="pill ${levelClass(level)}">${statusIcon(level)}${esc(text ?? levelLabel(level))}</span>`;
+/** Level pill for an event row; plain rows (no level to report) leave the cell empty. */
+const levelPill = (e) => (levelClass(eventLevel(e)) === "neutral" ? "" : pill(eventLevel(e)));
 const big = (value, unit, source, ts) =>
   `<div class="big"><span class="num" ${src(source, ts)}>${value}</span><span class="unit">${esc(unit)}</span></div>`;
 /** Missing value for tables: visible "n/a", read as "not available". */
@@ -745,7 +747,7 @@ function ccActivity(s, el, rows = 8) {
       : live && live.title !== e.title ? `<div class="small" style="color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</div>` : "";
     const rep = n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : "";
     return `<tr class="${open ? "" : "closed"}"><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
-      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${rep}</div><div class="muted small">${detailCell(e)}</div>${state}</td><td class="s-val">${!open ? pill("neutral", t("notif.resolved")) : levelClass(eventLevel(e)) === "neutral" ? "" : pill(eventLevel(e))}</td></tr>`;
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${rep}</div><div class="muted small">${detailCell(e)}</div>${state}</td><td class="s-val">${open ? levelPill(e) : pill("neutral", t("notif.resolved"))}</td></tr>`;
   };
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
@@ -1679,7 +1681,7 @@ function log(s, root) {
     setHTML($("#lg-table"), `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("tab.log") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(10)}`);
   } else {
     setHTML($("#lg-table"), `<table class="t stackable"><thead><tr><th>${esc(t("lg.col.time"))}</th><th>${esc(t("lg.col.kind"))}</th><th>${esc(t("lg.col.level"))}</th><th>${esc(t("lg.col.event"))}</th><th>${esc(t("lg.col.detail"))}</th></tr></thead><tbody>
-      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${pill(eventLevel(e))}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}">${detail(e)}${techBox(e.technical)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
+      ${data.events.map((e) => `<tr><td class="muted s-meta" style="white-space:nowrap">${dateShort(e.ts)} ${hhmm(e.ts)}</td><td class="s-meta">${esc(kindLabel(e.kind))}</td><td class="s-val">${levelPill(e)}</td><td class="s-main ev"><b>${prose(e.title)}</b></td><td class="small grow ${e.detail ? "s-detail" : "s-empty"}">${detail(e)}${techBox(e.technical)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("lg.empty"))}</td></tr>`}</tbody></table>`);
   }
   const total = data?.total ?? 0;
   const first = total ? logOpts.page * LOG_PAGE + 1 : 0;

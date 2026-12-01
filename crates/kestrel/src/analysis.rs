@@ -523,7 +523,7 @@ pub fn wsl_installed(st: &State, mode: Mode) -> bool {
     match mode {
         Mode::Wsl => true,
         Mode::Windows => {
-            !st.host_fast.data["vmmem"].is_null()
+            st.host_fast.data["vmmem"]["present"] == true
                 || st
                     .host_storage
                     .data
@@ -1611,9 +1611,9 @@ mod tests {
         assert!(wsl_installed(&st, Mode::Wsl));
         assert!(!wsl_installed(&st, Mode::Linux));
         st.host_storage = Module::ok(json!({"distros": {"items": []}}), "test");
-        st.host_fast = Module::ok(json!({"vmmem": null}), "test");
+        st.host_fast = Module::ok(json!({"vmmem": {"present": false, "ws": 0u64}}), "test");
         assert!(!wsl_installed(&st, Mode::Windows), "no distro, no VM");
-        st.host_fast = Module::ok(json!({"vmmem": {"ws": 1u64}}), "test");
+        st.host_fast = Module::ok(json!({"vmmem": {"present": true, "ws": 1u64}}), "test");
         assert!(wsl_installed(&st, Mode::Windows), "VM running");
         st.host_fast = Module::ok(json!({}), "test");
         st.host_storage = Module::ok(json!({"distros": {"items": [{"name": "Ubuntu"}]}}), "test");
