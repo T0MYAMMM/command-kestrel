@@ -13,7 +13,13 @@ Works on **Windows**, **Windows + WSL2**, **Linux** and **macOS**. One small
 binary, no cloud, no telemetry. It only listens on your own machine and changes
 nothing until you approve it. English and Indonesian.
 
-![Command center on Windows + WSL2](docs/screenshot.png)
+![Command center on Windows + WSL2](docs/screenshots/wsl-command.jpg)
+
+| Memory | Review before anything runs |
+|---|---|
+| [![Memory page](docs/screenshots/wsl-memory.jpg)](docs/screenshots/wsl-memory.jpg) | [![Review dialog of a suggested fix](docs/screenshots/wsl-review.jpg)](docs/screenshots/wsl-review.jpg) |
+
+More pages and platforms: [screenshots](docs/screenshots.md).
 
 ## What it shows
 
