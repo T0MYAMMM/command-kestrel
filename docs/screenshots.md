@@ -17,3 +17,21 @@ To take your own: start the dashboard, then
 | Command center | Memory | Review |
 |---|---|---|
 | [![WSL: Command center](screenshots/wsl-command.jpg)](screenshots/wsl-command.jpg) | [![WSL: Memory](screenshots/wsl-memory.jpg)](screenshots/wsl-memory.jpg) | [![WSL: Review dialog](screenshots/wsl-review.jpg)](screenshots/wsl-review.jpg) |
+
+## Linux
+
+| Command center | Memory |
+|---|---|
+| [![Linux: Command center](screenshots/linux-command.jpg)](screenshots/linux-command.jpg) | [![Linux: Memory](screenshots/linux-memory.jpg)](screenshots/linux-memory.jpg) |
+
+## macOS
+
+| Command center | Memory |
+|---|---|
+| [![macOS: Command center](screenshots/macos-command.jpg)](screenshots/macos-command.jpg) | [![macOS: Memory](screenshots/macos-memory.jpg)](screenshots/macos-memory.jpg) |
+
+## Windows (no WSL)
+
+| Command center | Memory |
+|---|---|
+| [![Windows (no WSL): Command center](screenshots/windows-command.jpg)](screenshots/windows-command.jpg) | [![Windows (no WSL): Memory](screenshots/windows-memory.jpg)](screenshots/windows-memory.jpg) |
