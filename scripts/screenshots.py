@@ -60,7 +60,7 @@ def shoot(url: str, name: str, out: Path) -> list[Path]:
             log.info("wrote %s", path)
         page.goto(f"{url}/#/actions")
         settle(page)
-        review = page.locator("[data-review]").first
+        review = page.locator("[data-review]:visible").first
         if review.count() > 0:
             review.click()
             time.sleep(1.0)

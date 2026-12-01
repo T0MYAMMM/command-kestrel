@@ -720,6 +720,9 @@ const eventLevel = (e) => (levelClass(e.level) === "info" && (e.kind === "system
 /** Recent activity: alerts, fixes and scans; system rows and "Resolved" rows stay in the Log. */
 const activityRows = (s) => s.activity ?? s.events.filter((e) => e.kind !== "system" && !(e.kind === "alert" && levelClass(e.level) === "healthy"));
 
+/** Below this, WSL holds nothing worth naming: the notes do not say "0 B is held". */
+const HELD_MIN = 64 * 1024 * 1024;
+
 /** Detail cells open in place to show the whole text (Recent activity and the Log). */
 const openEvents = new Set();
 function expandCell(id, text) {
@@ -1119,7 +1122,7 @@ function memory(s, root) {
     <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}<div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${bytesParts(w.in_use, "GiB")[0]}</div><div class="unit">${esc(t("mem.usedOf", { unit: "GiB", total: bytes(w.total) }))}</div></div></div>
     <div style="margin-top:14px">${segbar(segs, { height: 12 })}</div>
     <div class="legend">${segs.map((x) => `<span>${swatch(x.color)}${esc(x.name)} <b>${bytes(x.value)}</b>${x.cache ? ` <span class="muted">${esc(t("mem.inclCache", { v: bytes(x.cache) }))}</span>` : ""}</span>`).join("")}</div>
-    ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${t("mv.vmExplain", { src1: src(m.vmmem?.source, m.ts), claimed: esc(bytes(m.derived.vm_claimed)), src2: src(m.wsl?.source, m.ts), real: esc(bytes(m.derived.wsl_real_used)), held: esc(bytes(m.derived.vm_cache_held)) })}</div></div>` : ""}`);
+    ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${t(m.derived.vm_cache_held >= HELD_MIN ? "mv.vmExplain" : "mv.vmExplainNone", { src1: src(m.vmmem?.source, m.ts), claimed: esc(bytes(m.derived.vm_claimed)), src2: src(m.wsl?.source, m.ts), real: esc(bytes(m.derived.wsl_real_used)), held: esc(bytes(m.derived.vm_cache_held)) })}</div></div>` : ""}`);
 
   const mh = $("#mem-hist");
   if (!mh.querySelector("#mem-hist-line")) mh.innerHTML = `<div class="card-head"><h3 class="card-title" id="mem-hist-title"></h3></div><div class="chart-box" data-hist id="mem-hist-line"></div>`;
@@ -1166,7 +1169,7 @@ function memory(s, root) {
     setHTML($("#mem-wsl"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.wslInside"))}</h3><span class="spacer"></span>${reasonPill(s, ["vm-cache", "wsl-swap"])}</div>
       <div class="stat-grid even" style="--cols:${evenCols(vm ? 6 : 5, $("#mem-wsl"))}">
         ${stat(t("mv.effLimit"), bytes(l.total), "/proc/meminfo MemTotal", m.ts)}${stat(t("mv.used"), bytes(l.used), l.source, m.ts)}
-        ${stat(t("mv.fileCache"), bytes(l.buff_cache), "Buffers + Cached + SReclaimable (buff/cache)", m.ts, vm ? t("mv.fileCacheSub", { v: bytes(m.derived.vm_cache_held) }) : "")}
+        ${stat(t("mv.fileCache"), bytes(l.buff_cache), "Buffers + Cached + SReclaimable (buff/cache)", m.ts, vm && m.derived.vm_cache_held >= HELD_MIN ? t("mv.fileCacheSub", { v: bytes(m.derived.vm_cache_held) }) : "")}
         ${stat(t("mv.room"), bytes(l.available), "/proc/meminfo MemAvailable", m.ts)}
         ${stat(t("mv.swap"), of(l.swap_used, l.swap_total), "SwapTotal − SwapFree", m.ts)}
         ${vm ? stat(t("mv.vmmemHost", { host }), bytes(m.derived.vm_claimed), m.vmmem?.source, m.ts) : ""}

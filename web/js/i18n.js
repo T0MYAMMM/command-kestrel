@@ -327,6 +327,7 @@ const en = {
 
   // memory view
   "mv.who": "Who is using memory",
+  "mv.vmExplainNone": "The WSL VM claims <b {src1}>{claimed}</b> from Windows and processes inside use about all of it (<b {src2}>{real}</b>). Nothing is waiting to be returned.",
   "mv.vmExplain": "The WSL VM claims <b {src1}>{claimed}</b> from Windows, but only <b {src2}>{real}</b> of it is used by processes inside. The difference, <span class=\"reclaim-hl\">{held}</span>, is cache and memory pages not yet returned.",
   "mv.history": "Memory use, {range}",
   "mv.vmmemSeries": "WSL, total held",
@@ -1030,6 +1031,7 @@ const id = {
   "st.cleanerMeta": "Laporan {ago} · aturan otomatis sekitar {v}",
 
   "mv.who": "Siapa yang memakai memori",
+  "mv.vmExplainNone": "VM WSL mengklaim <b {src1}>{claimed}</b> dari Windows dan hampir semuanya dipakai proses di dalamnya (<b {src2}>{real}</b>). Tidak ada yang menunggu dikembalikan.",
   "mv.vmExplain": "VM WSL mengklaim <b {src1}>{claimed}</b> dari Windows, tetapi di dalamnya hanya <b {src2}>{real}</b> dipakai proses. Selisih <span class=\"reclaim-hl\">{held}</span> adalah cache dan halaman memori yang belum dikembalikan.",
   "mv.history": "Pemakaian memori, {range}",
   "mv.vmmemSeries": "WSL, total ditahan",
