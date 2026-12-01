@@ -16,7 +16,9 @@ const missing = (v) => v === null || v === undefined || Number.isNaN(v);
 
 export function num(v, d = 1) {
   if (missing(v)) return na();
-  return Number(v).toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
+  // A value that rounds to zero prints as 0, never "-0.0".
+  const n = Math.abs(Number(v)) < 0.5 * 10 ** -d ? 0 : Number(v);
+  return n.toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 /** Split bytes into [number string, unit] for "big number + small unit" layouts. */

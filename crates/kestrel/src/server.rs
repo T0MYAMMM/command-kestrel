@@ -220,7 +220,7 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
     json!({
         "now": now_ms(),
         "version": env!("CARGO_PKG_VERSION"),
-        "platform": ctx.mode.json(),
+        "platform": platform_json(ctx, &st),
         "settings": {"language": crate::i18n::lang(), "grace_seconds": ctx.cfg.actions.grace_seconds,
             "cleaner_configured": !ctx.cfg.paths.cleaner_script.is_empty(), "storage_free_target": ctx.cfg.targets.storage_free_pct},
         "distro": st.distro_name,
@@ -636,6 +636,16 @@ fn serve_static(ctx: &Ctx, req: Request, path: &str) {
             let _ = req.respond(json_response(404, &json!({"error": "not found"})));
         }
     }
+}
+
+/// Platform block for the UI; on Windows without WSL the WSL modules are hidden.
+fn platform_json(ctx: &Ctx, st: &crate::state::State) -> Value {
+    let mut p = ctx.mode.json();
+    if ctx.mode.has_wsl() && !crate::analysis::wsl_installed(st, ctx.mode) {
+        p["features"]["wsl"] = json!(false);
+        p["features"]["vmmem"] = json!(false);
+    }
+    p
 }
 
 #[cfg(test)]

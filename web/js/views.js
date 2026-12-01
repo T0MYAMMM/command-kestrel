@@ -745,7 +745,7 @@ function ccActivity(s, el, rows = 8) {
       : live && live.title !== e.title ? `<div class="small" style="color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</div>` : "";
     const rep = n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : "";
     return `<tr class="${open ? "" : "closed"}"><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
-      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${rep}</div><div class="muted small">${detailCell(e)}</div>${state}</td><td class="s-val">${open ? pill(eventLevel(e)) : pill("neutral", t("notif.resolved"))}</td></tr>`;
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${rep}</div><div class="muted small">${detailCell(e)}</div>${state}</td><td class="s-val">${!open ? pill("neutral", t("notif.resolved")) : levelClass(eventLevel(e)) === "neutral" ? "" : pill(eventLevel(e))}</td></tr>`;
   };
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
@@ -943,7 +943,8 @@ function storage(s, root) {
 
   // folder scans
   const scanBtn = (job, label) => `<button class="btn sm" type="button" data-job="${job}" data-label="${esc(label)}" ${s.jobs.includes(job) ? "disabled" : ""}>${icon.scan} ${esc(t(s.jobs.includes(job) ? "common.scanning" : "common.scan"))}</button>`;
-  const lastScan = (m) => (m?.ts ? t("common.lastScan", { ago: ago(m.ts) }) : t("common.notScanned"));
+  // While the first scan runs the button already says so; "not scanned yet" would contradict it.
+  const lastScan = (m, job) => (m?.ts ? t("common.lastScan", { ago: ago(m.ts) }) : s.jobs.includes(job) ? "" : t("common.notScanned"));
   // The disk moved a lot since the scan (the daemon compares the scanned
   // volume's figure then and now): say so above the old numbers.
   const staleLine = (m, what) => (m?.drift_bytes != null
@@ -967,7 +968,7 @@ function storage(s, root) {
     const label = (x) => x.label || x.name;
     const busy = s.jobs.includes("scan_windows");
     setHTML($("#st-win"), `
-      <div class="card-head head-btn"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw))}</span>
+      <div class="card-head head-btn"><h3 class="card-title">${esc(t("st.winCats", { name }))}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sw, "scan_windows"))}</span>
         ${scanBtn("scan_windows", t("job.scanWin"))}</div>
       ${cats.length ? `${staleLine(sw, t("st.staleFree", { name }))}${segbar(cats.map((x, i) => ({ value: x.bytes, color: SHADES[i % SHADES.length], label: `${label(x)}: ${bytes(x.bytes)}` })), { height: 14 })}
         <div class="bar-list" style="margin-top:12px">${cats.map((x) => `<div class="row"><span class="lab" title="${esc(label(x))}">${esc(label(x))}</span><span class="val">${bytes(x.bytes)}</span><div class="track" aria-hidden="true"><div class="fill" style="width:${(x.bytes / catTotal) * 100}%"></div></div></div>`).join("")}</div>
@@ -1001,7 +1002,7 @@ function storage(s, root) {
     const maxCache = Math.max(...ordered.map((x) => x.bytes), 1);
     const clean = s.recommendations.find((r) => r.id === "cache-clean");
     setHTML($("#st-unix"), `
-      <div class="card-head head-btn"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl))}</span>
+      <div class="card-head head-btn"><h3 class="card-title">${esc(label)}</h3><span class="spacer"></span><span class="card-sub">${esc(lastScan(sl, "scan_unix"))}</span>
         ${scanBtn("scan_unix", t("job.scanUnix", { what: label }))}</div>
       ${d ? `${staleLine(sl, cur ? t("st.staleReal", { distro: cur.name }) : t("st.staleFree", { name }))}<div class="st-split"><div>
         <div class="stat-grid even" style="--cols:${evenCols(2 + (d.well_known || []).filter((wk) => wk.bytes >= MIB1).length - (d.node_modules?.dirs ? 0 : 1), $("#st-unix").classList.contains("wide") ? { clientWidth: $("#st-unix").clientWidth / 2 } : $("#st-unix"))}">
@@ -1228,7 +1229,9 @@ function memory(s, root) {
     <h4 class="sub-head"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}${cores.some((v) => v > 90) ? ` · <span class="core-key">${swatch("var(--warn)")}${esc(t("mv.coreHot"))}</span>` : ""}</span></h4>
     <div class="chart-box cores${cores.length > 16 ? " many" : ""}" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}">${cores.map((v, i) => `<div class="core" data-tip="CPU ${i}: ${pct(v)}"><div class="core-track"><div class="core-fill${v > 90 ? " hot" : ""}" style="height:${Math.max(2, Math.min(100, v))}%"></div></div><span class="core-v" aria-hidden="true">${num(v, 0)}</span></div>`).join("")}</div></div></div>
     ${temps.length ? `<p class="small muted" style="margin:12px 0 0">${t("mv.tempSee", { v: esc(`${num(Math.max(...temps.map((z) => z.celsius)), 0)} °C`), link: `<a href="#/battery">${esc(t("tab.hardware"))}</a>` })}</p>` : ""}`);
-  $("#mem-cpu").style.gridColumn = cfg || pairCpu ? "" : "1 / -1";
+  // Paired with the host card, the row layout decides the width (full when the host card moved up).
+  if (pairCpu) memLayout();
+  else $("#mem-cpu").style.gridColumn = cfg ? "" : "1 / -1";
   const ch = $("#mem-cpu-hist");
   if (!ch.querySelector("#cpu-line")) ch.innerHTML = `<div class="card-head"><h3 class="card-title" id="cpu-hist-title"></h3></div><div class="chart-box" data-hist id="cpu-line"></div>`;
   const cpuTitle = vm ? t("mv.cpuHistWsl", { host, range: rangeLabel() }) : t("mv.cpuHist", { range: rangeLabel() });

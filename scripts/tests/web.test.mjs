@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isOne, t } from "../../web/js/i18n.js";
-import { foldNotices } from "../../web/js/fmt.js";
+import { foldNotices, pct } from "../../web/js/fmt.js";
 
 test("English counts take the singular for 1", () => {
   assert.equal(t("pr.flagged", { n: 1 }), "1 process flagged");
@@ -50,4 +50,11 @@ test("notifications fold into one row per alert id", () => {
   const mem = rows.find((r) => r.key === "alert|mem-low");
   assert.equal(mem.n, 3, "levels and old rows fold too");
   assert.equal(mem.e.level, "critical", "latest level");
+});
+
+test("values that round to zero never print as -0", () => {
+  assert.equal(pct(-0.01), "0.0%");
+  assert.equal(pct(-0.04, 1), "0.0%");
+  assert.equal(pct(-0.06, 1), "-0.1%");
+  assert.equal(pct(12.34), "12.3%");
 });

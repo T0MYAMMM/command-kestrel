@@ -517,6 +517,24 @@ pub fn scan_category_label(key: &str) -> String {
     }
 }
 
+/// WSL is installed on this host: always inside WSL; on Windows when a distro is
+/// registered or the WSL VM runs. Before the first storage read it counts as installed.
+pub fn wsl_installed(st: &State, mode: Mode) -> bool {
+    match mode {
+        Mode::Wsl => true,
+        Mode::Windows => {
+            !st.host_fast.data["vmmem"].is_null()
+                || st
+                    .host_storage
+                    .data
+                    .pointer("/distros/items")
+                    .and_then(|d| d.as_array())
+                    .is_none_or(|d| !d.is_empty())
+        }
+        Mode::Linux | Mode::MacOs => false,
+    }
+}
+
 fn memory_view(st: &State) -> Value {
     let f = &st.host_fast.data;
     let total = ju(f, "/memory/total");
@@ -1582,6 +1600,25 @@ fn lower_first(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::state::Module;
+
+    #[test]
+    fn wsl_installed_follows_distros_and_vm() {
+        let mut st = State::default();
+        assert!(
+            wsl_installed(&st, Mode::Windows),
+            "unknown before the first read"
+        );
+        assert!(wsl_installed(&st, Mode::Wsl));
+        assert!(!wsl_installed(&st, Mode::Linux));
+        st.host_storage = Module::ok(json!({"distros": {"items": []}}), "test");
+        st.host_fast = Module::ok(json!({"vmmem": null}), "test");
+        assert!(!wsl_installed(&st, Mode::Windows), "no distro, no VM");
+        st.host_fast = Module::ok(json!({"vmmem": {"ws": 1u64}}), "test");
+        assert!(wsl_installed(&st, Mode::Windows), "VM running");
+        st.host_fast = Module::ok(json!({}), "test");
+        st.host_storage = Module::ok(json!({"distros": {"items": [{"name": "Ubuntu"}]}}), "test");
+        assert!(wsl_installed(&st, Mode::Windows), "distro registered");
+    }
 
     fn sample_state() -> State {
         let mut st = State {

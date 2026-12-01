@@ -20,6 +20,9 @@ use crate::platform::Mode;
 use crate::state::State;
 use crate::util::{fmt_bytes, js, ju, now_ms, win_to_wsl, GIB};
 
+/// Below this, WSL holding cache back from Windows is noise (matches the UI note).
+const HELD_MIN: u64 = 64 * 1024 * 1024;
+
 /// What an action does when executed.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
@@ -306,13 +309,15 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
     let docker_rec = st.docker_df.data["reclaimable"]
         .as_u64()
         .filter(|_| st.docker_df.ok);
-    if docker_running || docker_rec.is_some() {
-        let est = st.docker_df.data["rows"].as_array().map(|rows| {
-            rows.iter()
-                .filter(|r| r["type"] == "Containers" || r["type"] == "Build Cache")
-                .filter_map(|r| ju(r, "/reclaimable"))
-                .sum::<u64>()
-        });
+    let est = st.docker_df.data["rows"].as_array().map(|rows| {
+        rows.iter()
+            .filter(|r| r["type"] == "Containers" || r["type"] == "Build Cache")
+            .filter_map(|r| ju(r, "/reclaimable"))
+            .sum::<u64>()
+    });
+    // Prune only removes stopped containers and build cache; with none of those
+    // there is nothing to suggest (unused tagged images are not touched).
+    if (docker_running || docker_rec.is_some()) && est != Some(0) {
         v.push(Plan {
             id: "docker-prune".into(),
             kind: Kind::DockerPrune,
@@ -478,7 +483,7 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
     }
     // .wslconfig: autoMemoryReclaim
     let parsed = &an.memory["wslconfig"]["parsed"];
-    if parsed.get("autoMemoryReclaim").is_none() {
+    if parsed.get("autoMemoryReclaim").is_none() && crate::analysis::wsl_installed(st, mode) {
         let held = ju(&an.memory, "/derived/vm_cache_held").unwrap_or(0);
         v.push(Plan {
             id: "wslconfig-autoreclaim".into(),
@@ -492,11 +497,18 @@ pub fn catalog(st: &State, an: &Analysis, ex: &Extras, cfg: &Config, mode: Mode)
                 "Menyalakan pengembalian memori otomatis di pengaturan WSL (.wslconfig), agar WSL mengembalikan cache-nya saat menganggur."
             ),
             est_bytes: Some(held),
-            est_label: tr!(
-                "~{} RAM back to Windows",
-                "~{} RAM kembali ke Windows",
-                fmt_bytes(held as f64)
-            ),
+            est_label: if held >= HELD_MIN {
+                tr!(
+                    "~{} RAM back to Windows",
+                    "~{} RAM kembali ke Windows",
+                    fmt_bytes(held as f64)
+                )
+            } else {
+                tr!(
+                    "nothing held right now; stops WSL keeping idle memory later",
+                    "saat ini tidak ada yang ditahan; mencegah WSL menahan memori menganggur nanti"
+                )
+            },
             command: tr!(
                 "[wsl2]\nautoMemoryReclaim=dropCache    # added to %USERPROFILE%\\.wslconfig",
                 "[wsl2]\nautoMemoryReclaim=dropCache    # ditambahkan ke %USERPROFILE%\\.wslconfig"
@@ -1362,6 +1374,71 @@ mod tests {
         assert_eq!(swap.title, "Hapus file swap WSL lama");
         assert_eq!(swap.est_label, "+3,0 GiB di C:");
         assert_eq!(total_estimate(&plans), 9 * 1073741824);
+    }
+
+    fn plans_for(st: &State, mode: Mode) -> Vec<Plan> {
+        let cfg = Config::default();
+        let ex = Extras::default();
+        let an = crate::analysis::analyze(st, &cfg, &ex, mode);
+        catalog(st, &an, &ex, &cfg, mode)
+    }
+
+    #[test]
+    fn docker_prune_needs_something_to_remove() {
+        use crate::state::Module;
+        let df = |containers: u64, cache: u64| {
+            json!({"reclaimable": 3_676_000_000u64, "rows": [
+                {"type": "Images", "reclaimable": 3_676_000_000u64},
+                {"type": "Containers", "reclaimable": containers},
+                {"type": "Build Cache", "reclaimable": cache}]})
+        };
+        let mut st = State {
+            host_fast: Module::ok(json!({"docker_running": true}), "test"),
+            docker_df: Module::ok(df(0, 0), "test"),
+            ..Default::default()
+        };
+        let has = |st: &State| {
+            plans_for(st, Mode::Linux)
+                .iter()
+                .any(|p| p.id == "docker-prune")
+        };
+        assert!(!has(&st), "only unused tagged images: prune frees nothing");
+        st.docker_df = Module::ok(df(0, 500_000_000), "test");
+        assert!(has(&st));
+        st.docker_df = Module::default();
+        assert!(has(&st), "not measured yet: suggest checking first");
+    }
+
+    #[test]
+    fn wsl_reclaim_only_with_wsl() {
+        use crate::state::Module;
+        let mut st = State {
+            host_storage: Module::ok(
+                json!({"distros": {"items": []}, "wslconfig": {"content": ""}}),
+                "test",
+            ),
+            host_fast: Module::ok(
+                json!({"memory": {"total": 16u64 << 30, "in_use": 3u64 << 30}}),
+                "test",
+            ),
+            ..Default::default()
+        };
+        let reclaim = |st: &State| {
+            plans_for(st, Mode::Windows)
+                .into_iter()
+                .find(|p| p.id == "wslconfig-autoreclaim")
+        };
+        assert!(reclaim(&st).is_none(), "Windows without WSL");
+        st.host_storage = Module::ok(
+            json!({"distros": {"items": [{"name": "Ubuntu"}]}, "wslconfig": {"content": ""}}),
+            "test",
+        );
+        let p = reclaim(&st).expect("WSL installed");
+        assert!(
+            !p.est_label.contains("0 B"),
+            "no zero estimate: {}",
+            p.est_label
+        );
     }
 
     #[test]
