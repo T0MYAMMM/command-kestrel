@@ -109,8 +109,8 @@ export function renderHero(scene, data, onPick, legend) {
       // Solid part = real usage; translucent part above = space that can be freed (still on the host).
       const hs = Math.max(0.15, h * (it.usedBytes / it.bytes));
       shape = box(x, y, 0, w, d, hs, k) +
-        box(x, y, hs, w, d, h - hs, { top: "rgba(255,255,255,.55)", left: "rgba(251,241,223,.75)", right: "rgba(240,223,191,.75)" }) +
-        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="#b07613" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
+        box(x, y, hs, w, d, h - hs, { top: "rgba(255,255,255,.55)", left: "rgba(220,236,236,.75)", right: "rgba(185,216,216,.75)" }) +
+        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="#2c7a80" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
     } else {
       shape = box(x, y, 0, w, d, h, k);
     }

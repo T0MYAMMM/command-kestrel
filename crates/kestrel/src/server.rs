@@ -252,7 +252,8 @@ pub fn state_json(ctx: &Ctx, passive: bool) -> Value {
         "runs": runs_named(ctx, 10, &plans),
         "events": ctx.db.events(25).unwrap_or_default(),
         // Recent activity (no system or "Resolved" rows) and the notifications panel.
-        "activity": ctx.db.events_page(&crate::db::EventQuery { limit: 40, activity: true, ..Default::default() }).map(|r| r.0).unwrap_or_default(),
+        // Rows carry the same `open` / `resolved_ts` as the notifications panel.
+        "activity": activity(ctx, &an.alerts),
         "notices": notices(ctx, &an.alerts),
         "maintenance": maintenance_json(ctx),
         "thresholds": {
@@ -274,6 +275,28 @@ fn notices(ctx: &Ctx, alerts: &[crate::analysis::Alert]) -> Vec<Value> {
         })
         .map(|r| r.0)
         .unwrap_or_default();
+    mark_rows(ctx, alerts, &mut rows);
+    rows
+}
+
+/// Recent activity on the Command center: no system or "Resolved" rows, each
+/// alert or job row marked open or closed like the notifications panel.
+fn activity(ctx: &Ctx, alerts: &[crate::analysis::Alert]) -> Vec<Value> {
+    let mut rows = ctx
+        .db
+        .events_page(&crate::db::EventQuery {
+            limit: 40,
+            activity: true,
+            ..Default::default()
+        })
+        .map(|r| r.0)
+        .unwrap_or_default();
+    mark_rows(ctx, alerts, &mut rows);
+    rows
+}
+
+/// Mark rows open or closed against the live alerts and the job table.
+fn mark_rows(ctx: &Ctx, alerts: &[crate::analysis::Alert], rows: &mut [Value]) {
     let resolved = ctx.db.resolved_times();
     // Open = raised now, or raised and not resolved yet (an alert with a hold
     // window stays open until its "Resolved" row is written).
@@ -284,10 +307,9 @@ fn notices(ctx: &Ctx, alerts: &[crate::analysis::Alert]) -> Vec<Value> {
             .map(|o| o.clone())
             .unwrap_or_default(),
     );
-    mark_open(&mut rows, &open, &resolved, |job| {
+    mark_open(rows, &open, &resolved, |job| {
         ctx.db.task(job).map(|t| (t.0, t.1))
     });
-    rows
 }
 
 /// Set `open` / `resolved_ts` on notice rows (see [`notices`]).

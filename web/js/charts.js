@@ -98,7 +98,8 @@ export function bindTips(root) {
     if (box.dataset.tipsBound) return;
     box.dataset.tipsBound = "1";
     const tip = tipFor(box);
-    box.addEventListener("mousemove", (e) => {
+    // Pointer events: a mouse shows the tip on hover, a tap shows it on touch.
+    const show = (e) => {
       const el = e.target.closest("[data-tip]");
       if (!el || !box.contains(el)) {
         tip.classList.remove("on");
@@ -109,8 +110,10 @@ export function bindTips(root) {
       tip.style.left = `${e.clientX - rb.left}px`;
       tip.style.top = `${e.clientY - rb.top}px`;
       tip.classList.add("on");
-    });
-    box.addEventListener("mouseleave", () => tip.classList.remove("on"));
+    };
+    box.addEventListener("pointermove", show);
+    box.addEventListener("pointerdown", show);
+    box.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") tip.classList.remove("on"); });
   });
 }
 

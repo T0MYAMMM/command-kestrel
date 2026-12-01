@@ -4,7 +4,7 @@
 // Layout rules (DESIGN.md): one focal point per tab, a figure appears once per
 // screen, card titles are the links, tables always sit in a horizontal scroller.
 
-import { app, api, feat, fixCounts, go, graceSeconds, hostName, moduleTab, platform, review, startJob, undoRun, unixScanLabel } from "./app.js";
+import { app, api, feat, fixCounts, go, graceSeconds, hostName, liveAlert, moduleTab, platform, review, rowOpen, startJob, undoRun, unixScanLabel } from "./app.js";
 import { bindTips, columns, gauge, lineChart, segbar, sparkline, SERIES } from "./charts.js";
 import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, foldNotices, GIB, hhmm, inFuture, na, num, pct, prose, src } from "./fmt.js";
 import { calloutText, renderHero } from "./hero.js";
@@ -107,6 +107,18 @@ function bindGo(root) {
   root.querySelectorAll("[data-review]").forEach((b) => (b.onclick = () => review(b.dataset.review)));
   root.querySelectorAll("[data-job]").forEach((b) => (b.onclick = () => startJob(b.dataset.job, b.dataset.label || b.dataset.job)));
   root.querySelectorAll("[data-undo]").forEach((b) => (b.onclick = () => undoRun(b.dataset.undo, b.dataset.cancel === "1")));
+  // A shortened text cell opens in place to show the whole text (the Log binds its own).
+  if (!root._evBound) {
+    root._evBound = true;
+    root.addEventListener("click", (e) => {
+      const d = e.target.closest("[data-ev]");
+      if (!d || !app.state) return;
+      const id = d.dataset.ev;
+      openEvents.has(id) ? openEvents.delete(id) : openEvents.add(id);
+      render(app.tab, app.state);
+      $(`[data-ev="${CSS.escape(id)}"]`, root)?.focus();
+    });
+  }
 }
 
 /** Worst level among alerts whose id equals or starts with one of `ids`. */
@@ -708,12 +720,34 @@ const eventLevel = (e) => (levelClass(e.level) === "info" && (e.kind === "system
 /** Recent activity: alerts, fixes and scans; system rows and "Resolved" rows stay in the Log. */
 const activityRows = (s) => s.activity ?? s.events.filter((e) => e.kind !== "system" && !(e.kind === "alert" && levelClass(e.level) === "healthy"));
 
+/** Detail cells open in place to show the whole text (Recent activity and the Log). */
+const openEvents = new Set();
+function expandCell(id, text) {
+  if (!text) return "";
+  const open = openEvents.has(id);
+  return `<button type="button" class="cell-btn ${open ? "open" : "ellipsis"}" data-ev="${esc(id)}" aria-expanded="${open}" title="${esc(open ? "" : text)}">${prose(text)}</button>`;
+}
+const detailCell = (e) => expandCell(String(e.id ?? e.ts), e.detail);
+
 function ccActivity(s, el, rows = 8) {
+  // The same one-row-per-alert folding and open/closed state as the bell: a
+  // closed alert says when it ended, an open one what it says now.
+  const row = ({ e, n, first }) => {
+    // Alerts and failures can end; a finished fix or scan is just a fact.
+    const tracked = e.kind === "alert" || ["critical", "watch"].includes(levelClass(e.level));
+    const open = !tracked || rowOpen(e, s);
+    const live = e.kind === "alert" && open ? liveAlert(e, s) : null;
+    // The Level pill already says "Resolved"; the line under it says when.
+    const state = !open ? (e.resolved_ts ? `<div class="small closed-line">${icon.healthy}${esc(t("act.endedAt", { time: hhmm(e.resolved_ts), ago: ago(e.resolved_ts) }))}</div>` : "")
+      : live && live.title !== e.title ? `<div class="small" style="color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</div>` : "";
+    const rep = n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : "";
+    return `<tr class="${open ? "" : "closed"}"><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
+      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${rep}</div><div class="muted small">${detailCell(e)}</div>${state}</td><td class="s-val">${open ? pill(eventLevel(e)) : pill("neutral", t("notif.resolved"))}</td></tr>`;
+  };
   setHTML(el, `
     <div class="card-head">${titleLink("log", t("act.title"))}<span class="spacer"></span><span class="card-sub">${esc(t("act.sub"))}</span></div>
     <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("act.time"))}</th><th>${esc(t("act.kind"))}</th><th>${esc(t("act.event"))}</th><th>${esc(t("act.level"))}</th></tr></thead><tbody>
-    ${foldNotices(activityRows(s)).slice(0, rows).map(({ e, n, first }) => `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(e.ts)}<div class="small">${dateShort(e.ts)}</div></td><td class="s-meta">${esc(kindLabel(e.kind))}</td>
-      <td class="s-main grow"><div style="font-weight:500">${prose(e.title)}${n > 1 ? ` <span class="muted small" style="font-weight:400"><span aria-hidden="true">${esc(t("notif.repeat", { n, time: hhmm(first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n, time: hhmm(first) }))}</span></span>` : ""}</div><div class="muted small ellipsis" title="${esc(e.detail || "")}">${prose(e.detail || "")}</div></td><td class="s-val">${pill(eventLevel(e))}</td></tr>`).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
+    ${foldNotices(activityRows(s)).slice(0, rows).map(row).join("") || `<tr><td colspan="4" class="muted s-main">${esc(t("act.empty"))}</td></tr>`}
     </tbody></table></div>`);
 }
 
@@ -767,6 +801,14 @@ function folderTree(list, limit = 25) {
   };
   roots.sort((a, b) => b.bytes - a.bytes).forEach((f) => walk(f, 0));
   return out;
+}
+
+/** Daily change columns; drawn again when the card width changes (resize, layout). */
+function drawGrowth(g, name) {
+  if (!g._items || g._w === g.clientWidth) return;
+  g._w = g.clientWidth;
+  const sign = (v) => `${v >= 0 ? "+" : ""}${bytes(v)}`;
+  columns(g, g._items, { height: 170, fmt: sign, label: t("st.growth", { name }) });
 }
 
 function storage(s, root) {
@@ -864,9 +906,11 @@ function storage(s, root) {
       const days = [...byDay.values()];
       const sign = (v) => `${v >= 0 ? "+" : ""}${bytes(v)}`;
       const items = days.slice(1).map((p, i) => ({ label: dateShort(p[0]), value: p[1] - days[i][1], tip: `${dateShort(p[0])}: ${sign(p[1] - days[i][1])}` }));
-      columns(g, items, { height: 170, fmt: sign, label: t("st.growth", { name }) });
+      g._items = items;
+      g._w = null;
+      drawGrowth(g, name);
     });
-  }
+  } else drawGrowth(g, name);
 
   // docker: state box says why there is no table and what to do
   const df = dk?.df;
@@ -1179,7 +1223,7 @@ function memory(s, root) {
   } else setHTML($("#mem-cpu"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cpu"))}</h3><span class="spacer"></span><span class="card-sub">${esc(t("mv.logical", { n: cores.length }))}</span></div>
     <div class="cpu-split"><div class="stat-col">${cpuStats.join("")}</div><div class="fill-col">
     <h4 class="sub-head"><span>${esc(t("mv.perCore"))}</span><span class="muted small" style="font-weight:400">${esc(t(win ? "mv.perCoreWin" : "mv.perCoreUnix"))}${cores.some((v) => v > 90) ? ` · <span class="core-key">${swatch("var(--warn)")}${esc(t("mv.coreHot"))}</span>` : ""}</span></h4>
-    <div class="chart-box" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}" style="display:flex;gap:4px;align-items:flex-end;justify-content:space-between;flex:1 1 auto;min-height:110px;border-bottom:1px solid var(--line)">${cores.map((v, i) => `<div data-tip="CPU ${i}: ${pct(v)}" style="flex:1;max-width:56px;height:${Math.max(2, Math.min(100, v))}%;background:${v > 90 ? "var(--warn)" : "var(--s1)"};border-radius:4px 4px 0 0"></div>`).join("")}</div></div></div>
+    <div class="chart-box cores${cores.length > 16 ? " many" : ""}" role="img" aria-label="${esc(cores.map((v, i) => `CPU ${i}: ${pct(v, 0)}`).join(", "))}">${cores.map((v, i) => `<div class="core" data-tip="CPU ${i}: ${pct(v)}"><div class="core-track"><div class="core-fill${v > 90 ? " hot" : ""}" style="height:${Math.max(2, Math.min(100, v))}%"></div></div><span class="core-v" aria-hidden="true">${num(v, 0)}</span></div>`).join("")}</div></div></div>
     ${temps.length ? `<p class="small muted" style="margin:12px 0 0">${t("mv.tempSee", { v: esc(`${num(Math.max(...temps.map((z) => z.celsius)), 0)} °C`), link: `<a href="#/battery">${esc(t("tab.hardware"))}</a>` })}</p>` : ""}`);
   $("#mem-cpu").style.gridColumn = cfg || pairCpu ? "" : "1 / -1";
   const ch = $("#mem-cpu-hist");
@@ -1524,7 +1568,7 @@ function actions(s, root) {
         : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : "";
       // Empty cells say "n/a"; on a phone they are left out of the stacked row.
       return `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td class="s-main">${prose(r.title)}</td><td class="s-val">${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
-      <td class="small ${r.result ? "s-detail" : "s-empty"}">${r.result ? `<div class="ellipsis" title="${esc(r.result)}">${prose(r.result)}</div>${techBox(r.technical)}` : naCell()}</td>
+      <td class="small ${r.result ? "s-detail" : "s-empty"}">${r.result ? `${expandCell(`run-${r.id}`, r.result)}${techBox(r.technical)}` : naCell()}</td>
       <td class="${btn ? "s-act" : "s-empty"}">${btn || naCell()}</td></tr>`;
     }).join("") || `<tr><td colspan="5" class="muted s-main">${esc(t("ac.none"))}</td></tr>`}</tbody></table></div>`);
   bindGo(root);
@@ -1533,7 +1577,6 @@ function actions(s, root) {
 // ---------- log ----------
 // Filtering and paging happen in the daemon (GET /api/events with kind, from,
 // to, offset, limit); the page shows 50 rows inside a scroller.
-const openEvents = new Set();
 const LOG_PAGE = 50;
 const LOG_RANGES = { "15m": 15 * 60e3, "1h": 3600e3, "6h": 6 * 3600e3, "24h": 24 * 3600e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3, all: 0 };
 const logOpts = { kind: "all", range: "all", from: "", to: "", page: 0, error: "" };
@@ -1625,12 +1668,7 @@ function log(s, root) {
     if (!log._busy) { log._busy = true; setTimeout(() => (log._busy = false), 1000); loadLog(root); }
   }
   const data = log._data;
-  const detail = (e) => {
-    if (!e.detail) return "";
-    const id = String(e.id);
-    const open = openEvents.has(id);
-    return `<button type="button" class="cell-btn ${open ? "open" : "ellipsis"}" data-ev="${esc(id)}" aria-expanded="${open}" title="${esc(open ? "" : e.detail)}">${prose(e.detail)}</button>`;
-  };
+  const detail = detailCell;
   if (!data) {
     setHTML($("#lg-table"), `<p class="sr-only" role="status">${esc(t("cc.loading", { what: t("tab.log") }))}</p>${'<div class="skel" style="height:22px;margin-top:10px"></div>'.repeat(10)}`);
   } else {

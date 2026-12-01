@@ -276,9 +276,17 @@ function attr(source, ts) {
 
 // ---------- notifications: unread watch/critical only, each links to its tab ----------
 /** The live alert an event was raised for (by id; old rows by title). */
-function liveAlert(e, s) {
+export function liveAlert(e, s) {
   // By id; older rows by title, then by the title apart from its numbers.
   return s.alerts.find((x) => x.id === e.ref) || s.alerts.find((x) => x.title === e.title) || s.alerts.find((x) => shape(x.title) === shape(e.title));
+}
+
+/**
+ * Whether an event row is still true. The daemon marks alert and job rows
+ * (`open`); an alert row without the flag is open while its alert is live.
+ */
+export function rowOpen(e, s) {
+  return e.open ?? (e.kind === "alert" ? !!liveAlert(e, s) : true);
 }
 
 function eventTab(e, s) {
@@ -294,11 +302,16 @@ function renderBell(s) {
   // Warning and critical rows only (the daemon sends them as `notices`, so resolved
   // and system rows cannot push them out of view).
   const important = (s.notices ?? s.events).filter((e) => ["critical", "watch"].includes(levelClass(e.level)));
-  // The dot is for news that is still true: a closed alert does not light it.
-  const unread = important.filter((e) => e.ts > seen && e.open !== false);
+  // One row per alert (its latest event). Rows without an `open` flag count as
+  // open only while the alert they were raised for is still live.
+  const isOpen = (e) => rowOpen(e, s);
+  const folded = foldNotices(important);
+  // The dot is for news that is still true: a closed alert does not light it,
+  // and its colour and count match the rows the panel shows.
+  const unread = folded.filter((g) => g.e.ts > seen && isOpen(g.e));
   const dot = document.getElementById("bell-dot");
   dot.hidden = unread.length === 0 || !document.getElementById("notif").hidden;
-  dot.className = `dot ${unread.some((e) => levelClass(e.level) === "critical") ? "critical" : "watch"}`;
+  dot.className = `dot ${unread.some((g) => levelClass(g.e.level) === "critical") ? "critical" : "watch"}`;
   const btn = document.getElementById("btn-bell");
   btn.setAttribute("aria-label", unread.length ? `${t("nav.notifications")} (${unread.length})` : t("nav.notifications"));
   const panel = document.getElementById("notif");
@@ -306,8 +319,7 @@ function renderBell(s) {
   // One row per alert across the whole panel: the latest text and level, plus
   // "×N since HH:MM", so a flapping alert cannot fill the panel.
   // Open alerts first, then the closed ones (each group newest first).
-  const isOpen = (e) => e.open ?? (e.kind === "alert" ? !!liveAlert(e, s) : true);
-  const groups = foldNotices(important).sort((a, b) => Number(isOpen(b.e)) - Number(isOpen(a.e)));
+  const groups = folded.sort((a, b) => Number(isOpen(b.e)) - Number(isOpen(a.e)));
   const items = groups.slice(0, 12).map((g) => ({ ...g.e, ref: g.e.ref || g.id, foldKey: g.key, n: g.n, first: g.first }));
   // Entries are past events: each shows when it happened and, while the alert
   // is still open, what it says now.
@@ -318,7 +330,7 @@ function renderBell(s) {
       const live = e.kind === "alert" ? liveAlert(e, s) : null;
       // Closed alerts (and failed jobs that later worked) are dimmed and say
       // when they ended; only open ones look live.
-      const open = e.open ?? (e.kind === "alert" ? !!live : true);
+      const open = rowOpen(e, s);
       const now = open && live && live.title !== e.title ? `<span class="small" style="display:block;color:var(--ink-2)">${prose(t("notif.now", { title: live.title }))}</span>`
         : !open ? `<span class="small closed-line" style="display:block">${icon.healthy}${esc(e.resolved_ts ? t("notif.resolvedAt", { time: hhmm(e.resolved_ts), ago: ago(e.resolved_ts) }) : t("notif.resolved"))}</span>` : "";
       const rep = e.n > 1 ? `<span class="rep small"><span aria-hidden="true">${esc(t("notif.repeat", { n: e.n, time: hhmm(e.first) }))}</span><span class="sr-only">, ${esc(t("notif.repeatSr", { n: e.n, time: hhmm(e.first) }))}</span></span>` : "";

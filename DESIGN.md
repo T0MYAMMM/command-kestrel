@@ -292,8 +292,8 @@ danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
 - Shows **storage consumers only**: the system volume is the slab; each consumer
   (host OS files, each WSL distro, Docker, swap/pagefile) is a block whose
   footprint area is proportional to its bytes. Free space is the dotted strip.
-  A translucent cap with an amber dashed outline marks space that can be freed
-  (VHDX size minus real use).
+  A translucent cap with a teal dashed outline marks space that can be freed
+  (VHDX size minus real use): a finding, so teal, never amber (amber is a warning).
 - Pins are static and coloured by the level of that consumer's alerts. No pulse.
 - Callouts (wide screens): one per pin, name + size; consumers under 2.5 % of the
   volume get no pin. Callouts are buttons that open Storage. The slab's pin is

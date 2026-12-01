@@ -556,8 +556,9 @@ pre.code { background: #1f221c; color: #e9eadf; border-radius: 12px; padding: 12
 /* A closed alert: quieter title, grey mark, "Resolved at HH:MM" in the healthy colour. */
 .notif-item.closed b { color: var(--ink-2); font-weight: 500; }
 .notif-item.closed .d { background: var(--card-2); color: var(--ink-2); border: 1px solid var(--line-strong); }
-.notif-item .closed-line { color: var(--ok); display: flex; align-items: center; gap: 4px; }
-.notif-item .closed-line svg { width: 12px; height: 12px; flex: none; }
+.notif-item .closed-line, table.t .closed-line { color: var(--ok); display: flex; align-items: center; gap: 4px; }
+.notif-item .closed-line svg, table.t .closed-line svg { width: 12px; height: 12px; flex: none; }
+table.t tr.closed .s-main > div:first-child { color: var(--ink-2); }
 /* The raw text of a tool or helper failure: only behind this "Technical" disclosure. */
 details.tech-raw { margin-top: 6px; font-size: 12px; }
 details.tech-raw summary { cursor: pointer; color: var(--ink-3); width: max-content; max-width: 100%; }
@@ -786,3 +787,12 @@ pre.code.steps { white-space: pre-wrap; word-break: normal; font-family: inherit
 /* A gauge panel given extra height beside a long briefing (balanceHero) centres its content. */
 #cc-gauge[style*="min-height"] { display: flex; flex-direction: column; }
 #cc-gauge[style*="min-height"] .gauge-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
+
+/* Per-core CPU: each core is a full 0–100 % track with its value under it. */
+.chart-box.cores { display: flex; gap: 4px; justify-content: space-between; align-items: stretch; flex: 1 1 auto; min-height: 104px; max-height: 320px; }
+.chart-box.cores .core { flex: 1; max-width: 56px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.chart-box.cores .core-track { flex: 1; position: relative; background: var(--card-2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.chart-box.cores .core-fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--s1); }
+.chart-box.cores .core-fill.hot { background: var(--warn); }
+.chart-box.cores .core-v { font-size: 10px; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; line-height: 1; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.chart-box.cores.many .core-v { display: none; }
