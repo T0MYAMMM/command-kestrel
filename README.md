@@ -79,3 +79,6 @@ build the Windows helper.
 ## License
 
 [MIT](LICENSE)
+
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/t0myammm-command-kestrel-sn7ds6?v=0eb7585224506a45dbf8d4fa64939f9e)](https://m8ven.ai/mcp/t0myammm-command-kestrel-sn7ds6?s=readme)
