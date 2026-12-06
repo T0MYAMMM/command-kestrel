@@ -54,6 +54,6 @@ jobs:
       - name: Install zig
         run: pip install ziglang==0.13.0
       - name: Clippy for Windows
-        run: scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p kestrel -p kestrel-win -p kestrel-desk
+        run: scripts/ci/cross-clippy.sh x86_64-pc-windows-gnu -p kestrel -p kestrel-win -p kestrel-desk --all-targets
       - name: Clippy for macOS
-        run: scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel
+        run: scripts/ci/cross-clippy.sh x86_64-apple-darwin -p kestrel --all-targets

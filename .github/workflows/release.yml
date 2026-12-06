@@ -95,7 +95,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test -p kestrel -p kestrel-desk
+        run: cargo test -p kestrel -p kestrel-win -p kestrel-desk
       - name: Smoke test
         run: |
           cargo build --release -p kestrel -p kestrel-desk
