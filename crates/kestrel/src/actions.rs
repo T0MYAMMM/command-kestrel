@@ -763,7 +763,7 @@ pub fn reconcile_interrupted(db: &crate::db::Db) -> usize {
     runs.len()
 }
 
-fn interrupted_text() -> String {
+pub(crate) fn interrupted_text() -> String {
     tr!(
         "Kestrel stopped while this fix was running, so it may not have finished. Check the result, then run it again if needed.",
         "Kestrel berhenti saat perbaikan ini berjalan, jadi mungkin belum selesai. Periksa hasilnya, lalu jalankan lagi bila perlu."
@@ -993,7 +993,7 @@ fn expire_external(db: &crate::db::Db, now: u64) -> usize {
     runs.len()
 }
 
-fn timed_out_text() -> String {
+pub(crate) fn timed_out_text() -> String {
     tr!(
         "No result from Windows within {} hours; the script may have been closed or failed. Check Windows, then run the fix again if needed.",
         "Tidak ada hasil dari Windows dalam {} jam; skrip mungkin ditutup atau gagal. Periksa Windows, lalu jalankan lagi bila perlu.",
