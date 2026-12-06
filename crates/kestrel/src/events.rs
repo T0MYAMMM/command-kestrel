@@ -91,6 +91,16 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 None => tr!("Process {}.", "Proses {}.", a["pid"]),
             },
         ),
+        "helper.restarted" => (
+            tr!(
+                "Restarted the Windows helper",
+                "Helper Windows dinyalakan ulang"
+            ),
+            tr!(
+                "It stopped answering, so Kestrel ended it and started a new one.",
+                "Helper berhenti merespons, jadi Kestrel menghentikannya dan menyalakan yang baru."
+            ),
+        ),
         "job.done" => (
             tr!(
                 "Done: {}",
@@ -185,6 +195,27 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
         "action.failed" => (
             tr!("Failed: {}", "Gagal: {}", s(&a["title"])),
             plain_error(&a["error"]),
+        ),
+        "action.interrupted" => (
+            tr!("Interrupted: {}", "Terputus: {}", s(&a["title"])),
+            tr!(
+                "Kestrel stopped while this fix was running (run {}). It may not have finished.",
+                "Kestrel berhenti saat perbaikan ini berjalan (run {}). Mungkin belum selesai.",
+                a["run"]
+            ),
+        ),
+        "action.timed_out" => (
+            tr!(
+                "No result from Windows: {}",
+                "Tidak ada hasil dari Windows: {}",
+                s(&a["title"])
+            ),
+            tr!(
+                "The script sent no result within {} hours (run {}). It may have been closed or failed.",
+                "Skrip tidak mengirim hasil dalam {} jam (run {}). Mungkin ditutup atau gagal.",
+                a["hours"],
+                a["run"]
+            ),
         ),
         "action.script_done" => (
             if a["ok"] == true {
@@ -584,6 +615,35 @@ mod tests {
         let (t, _) = render("action.approved", &args).unwrap();
         assert_eq!(t, "Approved: Shrink the disk");
         assert!(render("no.such.key", &args).is_none());
+    }
+
+    #[test]
+    fn interrupted_run_text() {
+        let a = json!({"run": 12, "title": "Shrink the disk"});
+        let (t, d) = crate::i18n::with_lang("en", || render("action.interrupted", &a).unwrap());
+        assert_eq!(t, "Interrupted: Shrink the disk");
+        assert!(d.contains("(run 12)"), "{d}");
+        let (t, _) = crate::i18n::with_lang("id", || render("action.interrupted", &a).unwrap());
+        assert_eq!(t, "Terputus: Shrink the disk");
+    }
+
+    #[test]
+    fn timed_out_run_text() {
+        let a = json!({"run": 4, "title": "Compact", "hours": 2});
+        let (t, d) = crate::i18n::with_lang("en", || render("action.timed_out", &a).unwrap());
+        assert_eq!(t, "No result from Windows: Compact");
+        assert!(d.contains("within 2 hours (run 4)"), "{d}");
+        let (_, d) = crate::i18n::with_lang("id", || render("action.timed_out", &a).unwrap());
+        assert!(d.contains("dalam 2 jam (run 4)"), "{d}");
+    }
+
+    #[test]
+    fn helper_restart_text() {
+        let a = json!({"count": 1});
+        let (t, _) = crate::i18n::with_lang("en", || render("helper.restarted", &a).unwrap());
+        assert_eq!(t, "Restarted the Windows helper");
+        let (t, _) = crate::i18n::with_lang("id", || render("helper.restarted", &a).unwrap());
+        assert_eq!(t, "Helper Windows dinyalakan ulang");
     }
 
     #[test]

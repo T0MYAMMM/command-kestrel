@@ -61,6 +61,15 @@ pub struct Point {
     pub max: f64,
 }
 
+/// Result of queueing an approved action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// A new pending run with this id.
+    New(i64),
+    /// A run of the same action is already active; nothing was queued.
+    Busy(i64),
+}
+
 impl Db {
     /// Open (and create) the database file.
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -496,7 +505,9 @@ impl Db {
         })
     }
 
-    /// Create an action run in `pending` state.
+    /// Create an action run in `pending` state, unless a run of the same
+    /// action is still pending, running or waiting on Windows. The check and
+    /// the insert happen under one lock, so two clicks cannot both queue.
     pub fn create_run(
         &self,
         action_id: &str,
@@ -504,13 +515,23 @@ impl Db {
         execute_at: u64,
         command: &str,
         est: Option<u64>,
-    ) -> Result<i64, String> {
+    ) -> Result<Queued, String> {
         self.with(|c| {
+            let active: Option<i64> = c
+                .query_row(
+                    "SELECT id FROM runs WHERE action_id = ?1 AND status IN ('pending', 'running', 'external') ORDER BY id DESC LIMIT 1",
+                    params![action_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = active {
+                return Ok(Queued::Busy(id));
+            }
             c.execute(
                 "INSERT INTO runs(action_id, title, created_ts, execute_at, status, command, est_bytes) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
                 params![action_id, title, now_ms() as i64, execute_at as i64, command, est.map(|v| v as i64)],
             )?;
-            Ok(c.last_insert_rowid())
+            Ok(Queued::New(c.last_insert_rowid()))
         })
     }
 
@@ -571,6 +592,61 @@ impl Db {
         self.with(|c| {
             let mut st = c.prepare("SELECT id, action_id, status FROM runs WHERE (status = 'pending' AND execute_at <= ?1) OR status = 'external'")?;
             let rows = st.query_map(params![now as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Mark runs left in `running` by an earlier process as failed with
+    /// `result`; returns their ids and titles. Called once when `serve`
+    /// starts, before the executor, so no run of this process is touched.
+    pub fn fail_interrupted(&self, result: &str) -> Vec<(i64, String)> {
+        self.with(|c| {
+            let rows: Vec<(i64, String)> = {
+                let mut st = c.prepare("SELECT id, title FROM runs WHERE status = 'running'")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            c.execute(
+                "UPDATE runs SET status = 'failed', result = ?1, finished_ts = ?2 WHERE status = 'running'",
+                params![result, now_ms() as i64],
+            )?;
+            Ok(rows)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Mark runs still waiting on a Windows script that started before
+    /// `started_before` as failed with `result`; returns their ids and titles.
+    pub fn expire_external(&self, started_before: u64, result: &str) -> Vec<(i64, String)> {
+        self.with(|c| {
+            let rows: Vec<(i64, String)> = {
+                let mut st = c.prepare(
+                    "SELECT id, title FROM runs WHERE status = 'external' AND execute_at < ?1",
+                )?;
+                let rows = st.query_map(params![started_before as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (id, _) in &rows {
+                c.execute(
+                    "UPDATE runs SET status = 'failed', result = ?2, finished_ts = ?3 WHERE id = ?1 AND status = 'external'",
+                    params![id, result, now_ms() as i64],
+                )?;
+            }
+            Ok(rows)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Ids of the latest failed runs of one action, newest first.
+    pub fn failed_runs_of(&self, action_id: &str, limit: u32) -> Vec<i64> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT id FROM runs WHERE action_id = ?1 AND status = 'failed' ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = st.query_map(params![action_id, limit], |r| r.get(0))?;
             rows.collect()
         })
         .unwrap_or_default()
@@ -926,13 +1002,98 @@ mod tests {
         assert_eq!(v, 2);
     }
 
+    fn queue(db: &Db, action: &str) -> Queued {
+        db.create_run(action, "X", now_ms() + 5000, "cmd", None)
+            .unwrap()
+    }
+
     #[test]
     fn run_cancel_only_when_pending() {
         let db = Db::memory();
-        let id = db
-            .create_run("x", "X", now_ms() + 5000, "cmd", None)
-            .unwrap();
+        let Queued::New(id) = queue(&db, "x") else {
+            panic!("first run must queue");
+        };
         assert!(db.cancel_pending(id));
         assert!(!db.cancel_pending(id));
+    }
+
+    #[test]
+    fn startup_fails_only_runs_left_running() {
+        let db = Db::memory();
+        let ids: Vec<i64> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|a| match queue(&db, a) {
+                Queued::New(id) => id,
+                Queued::Busy(_) => panic!("must queue"),
+            })
+            .collect();
+        db.update_run(ids[0], "running", None, None).unwrap();
+        db.update_run(ids[1], "external", None, None).unwrap();
+        db.update_run(ids[2], "done", Some("ok"), None).unwrap();
+        let hit = db.fail_interrupted("stopped");
+        assert_eq!(hit, vec![(ids[0], "X".to_string())]);
+        let status = |id| db.run(id).unwrap().1;
+        assert_eq!(status(ids[0]), "failed");
+        assert_eq!(status(ids[1]), "external", "Windows may still finish it");
+        assert_eq!(status(ids[2]), "done");
+        assert_eq!(
+            status(ids[3]),
+            "pending",
+            "Cancel still works after a restart"
+        );
+        let runs = db.runs(10).unwrap();
+        let row = runs.iter().find(|r| r["id"] == ids[0]).unwrap();
+        assert_eq!(row["result"], "stopped");
+        assert!(row["finished_ts"].as_i64().is_some());
+        assert!(db.fail_interrupted("again").is_empty());
+    }
+
+    #[test]
+    fn only_old_external_runs_expire() {
+        let db = Db::memory();
+        let id = |action: &str, at: u64, status: &str| {
+            db.with(|c| {
+                c.execute(
+                    "INSERT INTO runs(action_id, title, created_ts, execute_at, status) VALUES (?1, 'X', ?2, ?2, ?3)",
+                    params![action, at as i64, status],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap()
+        };
+        let old = id("a", 1_000, "external");
+        let fresh = id("b", 9_000, "external");
+        let old_done = id("c", 1_000, "done");
+        let hit = db.expire_external(5_000, "late");
+        assert_eq!(hit, vec![(old, "X".to_string())]);
+        assert_eq!(db.run(old).unwrap().1, "failed");
+        assert_eq!(db.run(fresh).unwrap().1, "external");
+        assert_eq!(db.run(old_done).unwrap().1, "done");
+        // Expired runs drop out of the polled set.
+        let polled: Vec<i64> = db.due_runs(10_000).into_iter().map(|r| r.0).collect();
+        assert_eq!(polled, vec![fresh]);
+    }
+
+    #[test]
+    fn second_approve_of_an_active_run_is_refused() {
+        let db = Db::memory();
+        let Queued::New(id) = queue(&db, "compact-vhdx") else {
+            panic!("first run must queue");
+        };
+        // Pending, running and external all block a second run.
+        for status in ["pending", "running", "external"] {
+            db.update_run(id, status, None, None).unwrap();
+            assert_eq!(queue(&db, "compact-vhdx"), Queued::Busy(id), "{status}");
+        }
+        // Another action is independent.
+        assert!(matches!(queue(&db, "docker-prune"), Queued::New(_)));
+        // Once the run has finished, the same fix can be approved again.
+        for status in ["done", "failed", "cancelled", "reverted"] {
+            db.update_run(id, status, None, None).unwrap();
+            let Queued::New(next) = queue(&db, "compact-vhdx") else {
+                panic!("{status} must not block");
+            };
+            assert!(db.cancel_pending(next));
+        }
     }
 }

@@ -49,6 +49,7 @@ pub fn start(ctx: Arc<Ctx>) {
 fn fast_loop(ctx: Arc<Ctx>) {
     let mut guest = GuestCpu::default();
     let mut prev_self: Option<(Instant, f64)> = None;
+    let mut hung_kills_seen = 0u64;
     let ncpu = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1) as f64;
@@ -120,6 +121,18 @@ fn fast_loop(ctx: Arc<Ctx>) {
                 "sampling": if st.is_active(ctx.cfg.intervals.active_window) { "active" } else { "saver" },
             });
             active = st.is_active(ctx.cfg.intervals.active_window);
+        }
+        let helper = ctx.host.status_json();
+        if let Some(n) = helper["hung_kills"]
+            .as_u64()
+            .filter(|n| *n > hung_kills_seen)
+        {
+            hung_kills_seen = n;
+            ctx.db.event_msg(
+                "watch",
+                "system",
+                &crate::events::Msg::new("helper.restarted", json!({"count": n})),
+            );
         }
         let interval = if active {
             ctx.cfg.intervals.fast_active

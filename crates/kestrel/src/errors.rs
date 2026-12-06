@@ -245,6 +245,8 @@ pub fn explain(raw: &str) -> Explained {
             "gagal menulis ke helper",
             "helper stdout closed",
             "stdout helper tertutup",
+            "helper stopped answering",
+            "helper berhenti merespons",
             "could not start helper",
             "helper tidak bisa dijalankan",
             "helper error",
@@ -495,6 +497,48 @@ pub fn explain(raw: &str) -> Explained {
                 "Pakai rilis yang dibuat untuk platform ini."
             ),
             tr!("not supported", "tidak didukung"),
+        );
+    }
+    if has(
+        &low,
+        &[
+            "stopped while this fix was running",
+            "berhenti saat perbaikan ini berjalan",
+        ],
+    ) {
+        return mk(
+            "fix_interrupted",
+            "watch",
+            tr!(
+                "Kestrel stopped while this fix was running, so it may not have finished.",
+                "Kestrel berhenti saat perbaikan ini berjalan, jadi mungkin belum selesai."
+            ),
+            tr!(
+                "Check the result, then run the fix again from Review if needed.",
+                "Periksa hasilnya, lalu jalankan lagi dari Tinjau bila perlu."
+            ),
+            tr!("interrupted", "terputus"),
+        );
+    }
+    if has(
+        &low,
+        &[
+            "no result from windows within",
+            "tidak ada hasil dari windows",
+        ],
+    ) {
+        return mk(
+            "windows_script_timed_out",
+            "watch",
+            tr!(
+                "The Windows script sent no result in time; it may have been closed or failed.",
+                "Skrip Windows tidak mengirim hasil tepat waktu; mungkin ditutup atau gagal."
+            ),
+            tr!(
+                "Check Windows, then run the fix again from Review if needed.",
+                "Periksa Windows, lalu jalankan lagi dari Tinjau bila perlu."
+            ),
+            tr!("no result from Windows", "tidak ada hasil dari Windows"),
         );
     }
     if has(&low, &["no longer applied", "tidak lagi berlaku"]) {
@@ -758,6 +802,40 @@ mod tests {
             let id = with_lang("id", || explain(raw));
             assert_eq!(id.cause, "Sisi Windows tidak menjawab tepat waktu.");
             assert!(!id.text().contains("helper timeout"));
+        }
+    }
+
+    #[test]
+    fn interrupted_and_timed_out_runs_are_explained_in_both_languages() {
+        for (code, f) in [
+            (
+                "fix_interrupted",
+                crate::actions::interrupted_text as fn() -> String,
+            ),
+            ("windows_script_timed_out", crate::actions::timed_out_text),
+        ] {
+            for stored in ["en", "id"] {
+                let raw = with_lang(stored, f);
+                for shown in ["en", "id"] {
+                    let e = with_lang(shown, || explain(&raw));
+                    assert_eq!(e.code, code, "{stored}->{shown}: {raw}");
+                    assert_eq!(e.level, "watch");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hung_helper_restart_reads_as_helper_down() {
+        for raw in [
+            "helper stopped answering; restarting it",
+            "helper berhenti merespons; dijalankan ulang",
+        ] {
+            assert_eq!(
+                with_lang("en", || explain(raw)).code,
+                "helper_down",
+                "{raw}"
+            );
         }
     }
 

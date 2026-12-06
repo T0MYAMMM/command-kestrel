@@ -174,3 +174,121 @@ impl Walker {
         inherited
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(tag: &str) -> Self {
+            let d =
+                std::env::temp_dir().join(format!("kestrel-qa-scan-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Self(d)
+        }
+        fn put(&self, rel: &str, bytes: usize) {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![7u8; bytes]).unwrap();
+        }
+        fn root(&self) -> String {
+            self.0.to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn category(v: &Value, key: &str) -> u64 {
+        v["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == key)
+            .map(|c| c["bytes"].as_u64().unwrap())
+            .unwrap_or_else(|| panic!("no category {key}"))
+    }
+
+    #[test]
+    fn sizes_land_in_the_category_of_their_top_level_folder_or_file() {
+        let t = Tree::new("cats");
+        t.put("Windows/System32/a.dll", 1000);
+        t.put("Program Files/App/app.exe", 2000);
+        t.put("ProgramData/x/data.bin", 3000);
+        t.put("Users/me/Documents/doc.txt", 4000);
+        t.put("Users/me/AppData/Local/cache.bin", 5000);
+        t.put("Users/me/AppData/Local/Temp/t.tmp", 100);
+        t.put("other/stuff.bin", 6000);
+        t.put("pagefile.sys", 7000);
+        t.put("disk.vhdx", 8000);
+        t.put("$Recycle.Bin/r.bin", 9000);
+        // Backslashes, like the paths the walker builds.
+        let temp = format!(r"{}\Users\me\AppData\Local\Temp", t.root());
+        let v = scan_drive(&t.root(), &temp);
+        assert_eq!(category(&v, "windows"), 1000);
+        assert_eq!(category(&v, "program_files"), 2000);
+        assert_eq!(category(&v, "programdata"), 3000);
+        assert_eq!(category(&v, "users"), 4000);
+        assert_eq!(category(&v, "appdata"), 5000);
+        assert_eq!(category(&v, "temp"), 100);
+        assert_eq!(category(&v, "other"), 6000);
+        assert_eq!(category(&v, "system_files"), 7000);
+        assert_eq!(category(&v, "wsl_docker"), 8000);
+        assert_eq!(category(&v, "recycle_bin"), 9000);
+        assert_eq!(v["files"], 10);
+        assert_eq!(v["denied_dirs"], 0);
+    }
+
+    #[test]
+    fn top_folders_carry_their_total_and_depth() {
+        let t = Tree::new("folders");
+        t.put("big/a.bin", 3000);
+        t.put("big/sub/b.bin", 2000);
+        t.put("small/c.bin", 10);
+        let v = scan_drive(&t.root(), "");
+        let folders = v["top_folders"].as_array().unwrap();
+        let size = |suffix: &str| {
+            folders
+                .iter()
+                .find(|f| f["path"].as_str().unwrap().ends_with(suffix))
+                .map(|f| f["bytes"].as_u64().unwrap())
+        };
+        assert_eq!(
+            size("\\big"),
+            Some(5000),
+            "a folder's total includes its subfolders"
+        );
+        assert_eq!(size("\\big\\sub"), Some(2000));
+        assert_eq!(size("\\small"), Some(10));
+        // Largest first.
+        let bytes: Vec<u64> = folders
+            .iter()
+            .map(|f| f["bytes"].as_u64().unwrap())
+            .collect();
+        assert!(bytes.windows(2).all(|w| w[0] >= w[1]), "{bytes:?}");
+    }
+
+    #[test]
+    fn a_missing_root_is_counted_as_denied_and_scans_nothing() {
+        let t = Tree::new("missing");
+        let v = scan_drive(&t.0.join("nope").to_string_lossy(), "");
+        assert_eq!(v["files"], 0);
+        assert_eq!(v["denied_dirs"], 1);
+    }
+
+    #[test]
+    fn a_trailing_backslash_on_the_root_is_accepted() {
+        let t = Tree::new("slash");
+        t.put("f.bin", 42);
+        let v = scan_drive(&format!("{}\\", t.root()), "");
+        assert_eq!(v["files"], 1);
+        assert_eq!(category(&v, "other"), 42);
+    }
+}

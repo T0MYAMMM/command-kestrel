@@ -234,3 +234,99 @@ pub fn grouped(procs: &[Proc], limit: usize) -> Value {
 pub fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(name: &str, private_ws: u64, ws: u64, cpu: f64) -> Proc {
+        Proc {
+            pid: 1,
+            name: name.into(),
+            ws,
+            private_ws,
+            private_bytes: 0,
+            threads: 1,
+            cpu_time_100ns: 0,
+            create_time: 0,
+            cpu_pct: cpu,
+        }
+    }
+
+    #[test]
+    fn app_name_drops_exe_in_any_case_and_nothing_else() {
+        assert_eq!(app_name("chrome.exe"), "chrome");
+        assert_eq!(app_name("ONENOTE.EXE"), "ONENOTE");
+        assert_eq!(app_name("Code.Exe"), "Code");
+        assert_eq!(app_name("System"), "System");
+        assert_eq!(app_name("Registry"), "Registry");
+        assert_eq!(app_name("a.exe"), "a");
+        // Nothing left of the name: keep it.
+        assert_eq!(app_name(".exe"), ".exe");
+        assert_eq!(app_name("setup.exe.bak"), "setup.exe.bak");
+        // Multi-byte names must not split a character.
+        assert_eq!(app_name("名前.exe"), "名前");
+        assert_eq!(app_name("名前名前"), "名前名前");
+        assert_eq!(app_name(""), "");
+    }
+
+    #[test]
+    fn round2_keeps_two_decimals() {
+        assert_eq!(round2(12.3456), 12.35);
+        assert_eq!(round2(0.0), 0.0);
+        assert_eq!(round2(99.999), 100.0);
+    }
+
+    #[test]
+    fn proc_json_names_the_app_without_exe_and_rounds_cpu() {
+        let v = proc_json(&proc("chrome.exe", 10, 20, 12.3456));
+        assert_eq!(v["name"], "chrome");
+        assert_eq!(v["private_ws"], 10);
+        assert_eq!(v["ws"], 20);
+        assert_eq!(v["cpu"], 12.35);
+        assert_eq!(v["pid"], 1);
+    }
+
+    #[test]
+    fn grouped_sums_per_app_and_ranks_by_memory_and_by_cpu() {
+        let procs = [
+            proc("chrome.exe", 300, 400, 1.0),
+            proc("chrome.exe", 200, 250, 2.0),
+            proc("code.exe", 450, 500, 30.0),
+            proc("idle", 10, 10, 0.5),
+        ];
+        let v = grouped(&procs, 10);
+        let mem = v["by_memory"].as_array().unwrap();
+        assert_eq!(mem.len(), 3);
+        // chrome: 300 + 200 = 500 private bytes beats code's 450.
+        assert_eq!(mem[0]["name"], "chrome");
+        assert_eq!(mem[0]["count"], 2);
+        assert_eq!(mem[0]["private_ws"], 500);
+        assert_eq!(mem[0]["ws"], 650);
+        assert_eq!(mem[0]["cpu"], 3.0);
+        assert_eq!(mem[1]["name"], "code");
+        let cpu = v["by_cpu"].as_array().unwrap();
+        assert_eq!(cpu[0]["name"], "code");
+        assert_eq!(cpu[1]["name"], "chrome");
+        assert_eq!(cpu[2]["name"], "idle");
+    }
+
+    #[test]
+    fn grouped_respects_the_limit_and_handles_no_processes() {
+        let procs = [
+            proc("a.exe", 3, 3, 0.0),
+            proc("b.exe", 2, 2, 0.0),
+            proc("c.exe", 1, 1, 0.0),
+        ];
+        let v = grouped(&procs, 2);
+        assert_eq!(v["by_memory"].as_array().unwrap().len(), 2);
+        assert_eq!(v["by_cpu"].as_array().unwrap().len(), 2);
+        let v = grouped(&[], 5);
+        assert!(v["by_memory"].as_array().unwrap().is_empty());
+        assert!(v["by_cpu"].as_array().unwrap().is_empty());
+        assert!(grouped(&procs, 0)["by_memory"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+}
