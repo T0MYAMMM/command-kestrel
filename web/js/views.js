@@ -6,7 +6,7 @@
 
 import { app, api, feat, fixCounts, go, graceSeconds, hostName, liveAlert, moduleTab, platform, review, rowOpen, startJob, undoRun, unixScanLabel } from "./app.js";
 import { bindTips, columns, gauge, lineChart, segbar, sparkline, SERIES } from "./charts.js";
-import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, foldNotices, GIB, hhmm, inFuture, na, num, pct, prose, src } from "./fmt.js";
+import { ago, archName, bytes, bytesParts, capFirst, dateShort, duration, esc, foldNotices, GIB, hhmm, inFuture, na, num, pct, prose, src, th } from "./fmt.js";
 import { calloutText, renderHero } from "./hero.js";
 import { levelClass, levelLabel, locale, riskClass, riskLabel, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
@@ -880,7 +880,7 @@ function storage(s, root) {
           <td class="num s-meta" ${k("st.col.host")} ${src(dk.sources?.host_bytes, st.ts)}>${bytes(dk.host_bytes)}</td><td class="num s-meta" ${k("st.col.used")} ${dk.used_bytes != null ? src(dk.sources?.used_bytes, st.ts) : ""}>${dk.used_bytes != null ? bytes(dk.used_bytes) : `<span class="na" title="${esc(dk.used_reason || "")}">${esc(t("st.startDocker"))}</span>`}</td>
           <td class="num s-hide">${bytes(dk.virtual_bytes)}</td><td class="num s-val" ${k("st.col.reclaim")}>${dk.reclaimable_bytes != null ? `<span class="reclaim-hl">${bytes(dk.reclaimable_bytes)}</span>` : naCell()}</td><td class="s-hide">${naCell()}</td></tr>` : ""}
       </tbody></table></div>
-      <div class="small muted" style="margin-top:10px">${t("st.wslTotal", { name: esc(name), total: esc(bytes(st.wsl_host_bytes)), reclaim: esc(bytes(st.reclaimable_bytes)) })}</div>`);
+      <div class="small muted" style="margin-top:10px">${th("st.wslTotal", { name, total: bytes(st.wsl_host_bytes), reclaim: bytes(st.reclaimable_bytes) })}</div>`);
   }
 
   // trend
@@ -980,7 +980,7 @@ function storage(s, root) {
           return `<tr><td class="mono ellipsis grow" title="${esc(f.path)}" style="padding-left:${8 + f.lvl * 16}px">${f.lvl ? '<span aria-hidden="true">↳ </span>' : ""}${esc(short)}</td><td class="num">${bytes(f.bytes)}</td></tr>`;
         }).join("")}</tbody></table></div>
         <div class="muted small" style="margin-top:6px">${esc(sw.data.note)} ${esc(t("st.treeNote"))}</div>`
-        : `<div class="state">${icon.scan}<div>${esc(t("st.scanExpensive"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
+        : `<div class="state">${icon.scan}<div>${esc(t("st.scanExpensive"))} ${busy ? th("st.scanning") : th("st.pressScan")}</div></div>`}`);
   }
 
   if (hasUnix) {
@@ -1021,7 +1021,7 @@ function storage(s, root) {
         <h4 class="sub-head" style="margin-top:14px">${esc(t("st.homeLargest"))}</h4>
         <div class="table-wrap grow-scroll"><table class="t" data-raw><tbody>${(d.home_children || []).filter((f) => f.bytes >= MIB1).slice(0, 15).map((f) => `<tr><td class="mono ellipsis grow" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${bytes(f.bytes)}</td></tr>`).join("")}</tbody></table></div>
         </div></div>`
-        : `<div class="state">${icon.scan}<div>${esc(t("st.noResults"))} ${busy ? t("st.scanning") : t("st.pressScan")}</div></div>`}`);
+        : `<div class="state">${icon.scan}<div>${esc(t("st.noResults"))} ${busy ? th("st.scanning") : th("st.pressScan")}</div></div>`}`);
   }
 
   // Windows system files, WSL swap and (when set up) the Storage Cleaner
@@ -1125,7 +1125,7 @@ function memory(s, root) {
     <div class="gauge-wrap chart-box">${gauge(gaugeSegs(s), w.total, { label: `${t("chart.gauge")}: ${bytes(w.in_use)} / ${bytes(w.total)}` })}<div class="gauge-center"><div class="num" data-label="${esc(t("mem.seg.inUse"))}" ${src(w.source, m.ts)}>${bytesParts(w.in_use, "GiB")[0]}</div><div class="unit">${esc(t("mem.usedOf", { unit: "GiB", total: bytes(w.total) }))}</div></div></div>
     <div style="margin-top:14px">${segbar(segs, { height: 12 })}</div>
     <div class="legend">${segs.map((x) => `<span>${swatch(x.color)}${esc(x.name)} <b>${bytes(x.value)}</b>${x.cache ? ` <span class="muted">${esc(t("mem.inclCache", { v: bytes(x.cache) }))}</span>` : ""}</span>`).join("")}</div>
-    ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${t(m.derived.vm_cache_held >= HELD_MIN ? "mv.vmExplain" : "mv.vmExplainNone", { src1: src(m.vmmem?.source, m.ts), claimed: esc(bytes(m.derived.vm_claimed)), src2: src(m.wsl?.source, m.ts), real: esc(bytes(m.derived.wsl_real_used)), held: esc(bytes(m.derived.vm_cache_held)) })}</div></div>` : ""}`);
+    ${vm ? `<div class="state" style="margin-top:14px">${icon.info}<div>${th(m.derived.vm_cache_held >= HELD_MIN ? "mv.vmExplain" : "mv.vmExplainNone", { src1: src(m.vmmem?.source, m.ts), claimed: bytes(m.derived.vm_claimed), src2: src(m.wsl?.source, m.ts), real: bytes(m.derived.wsl_real_used), held: bytes(m.derived.vm_cache_held) }, ["src1", "src2"])}</div></div>` : ""}`);
 
   const mh = $("#mem-hist");
   if (!mh.querySelector("#mem-hist-line")) mh.innerHTML = `<div class="card-head"><h3 class="card-title" id="mem-hist-title"></h3></div><div class="chart-box" data-hist id="mem-hist-line"></div>`;
@@ -1200,7 +1200,7 @@ function memory(s, root) {
     const where = wc.path ? `<span class="card-sub" ${src(wc.path, m.ts)}>${esc(t("mv.cfgWhere"))}</span>` : "";
     setHTML($("#mem-cfg"), `<div class="card-head"><h3 class="card-title">${esc(t("mv.cfgTitle"))}</h3><span class="spacer"></span>${where}</div>
       <div class="table-wrap"><table class="t"><tbody>${keys.map((k) => `<tr><td>${esc(keyLabel(k))}</td><td><span data-label="${esc(keyLabel(k))}" ${src(t("mv.keySrc", { key: k, section: p[`${k}__section`] || "wsl2" }), m.ts)}>${p[k] ? `<b>${esc(p[k])}</b>` : `<span class="muted">${esc(t("mv.notSet", { v: defaults[k] }))}</span>`}</span></td></tr>`).join("")}</tbody></table></div>
-      <div class="small muted" style="margin-top:8px">${t("mv.effRead", { v: esc(bytes(m.wsl_total_effective)) })}${m.wsl_memory_configured ? esc(t("mv.configured", { v: bytes(m.wsl_memory_configured) })) : ""}</div>
+      <div class="small muted" style="margin-top:8px">${th("mv.effRead", { v: bytes(m.wsl_total_effective) })}${m.wsl_memory_configured ? esc(t("mv.configured", { v: bytes(m.wsl_memory_configured) })) : ""}</div>
       ${advice.length ? `<div class="fix-list" style="margin-top:12px">${advice.map((r) => fixRow(s, r)).join("")}</div>` : ""}
       ${s.extras?.history_hours < 24 ? `<div class="muted small" style="margin-top:8px">${esc(t("mv.adviceWait", { have: histSpan(s.extras?.history_hours) }))}</div>` : ""}`);
   }
@@ -1357,7 +1357,7 @@ function drawTable(s) {
   const flagged = procData.rows.filter((r) => r.flags?.length);
   if (procOpts.flagged) rows = rows.filter((r) => r.flags?.length);
   const anyFlag = flagged.length > 0;
-  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `<span data-raw>${esc(r.name)} (${r.pid})</span>: ${r.flags.map(flagText).join(", ")}`).join(" · ")}</span></div>` : "");
+  setHTML($("#pr-flag"), anyFlag ? `<div class="attn watch" style="margin-bottom:10px"><span class="ic" aria-hidden="true">${icon.watch}</span><span class="txt"><b>${esc(t("pr.flagged", { n: flagged.length }))}</b>${flagged.slice(0, 4).map((r) => `<span data-raw>${esc(r.name)} (${esc(r.pid)})</span>: ${r.flags.map(flagText).join(", ")}`).join(" · ")}</span></div>` : "");
   if (!rows.length) {
     return setHTML(el, stateBox(procOpts.flagged ? icon.healthy : icon.info, t(procOpts.flagged ? "pr.noneFlagged" : "pr.noMatch"), procOpts.flagged ? t("pr.flagsExplain") : ""));
   }
@@ -1393,8 +1393,8 @@ function drawTable(s) {
   setHTML(el, `<table class="t wrap-head"><thead><tr>${th("name", t("pr.col.name"))}${th("cpu", t("pr.col.cpu"), 1)}${th("rss", t("pr.col.rss"), 1)}${th("mem_pct", memPct, 1)}<th>${esc(t("pr.col.cpu5"))}</th><th>${esc(t("pr.col.rss5"))}</th>${th("pid", t("pr.col.pid"), 1)}${th("user", t("pr.col.user")).replace('<th class="sortable ', '<th class="c-user sortable ')}${th("uptime_s", t("pr.col.uptime"), 1)}<th>${esc(t("pr.col.cmd"))}</th>${flagsTh}</tr></thead><tbody>
     ${shown.map((r) => `<tr class="${r.flags?.length ? "hl" : ""}"><td title="${esc(r.name)}"><b>${esc(r.name)}</b>${r.state === "Z" && !r.flags?.includes("zombie") ? ` <span title="${esc(t("flag.zombieTip"))}">${pill("watch", t("flag.zombie"))}</span>` : ""}</td><td class="num">${num(r.cpu, 1)}</td><td class="num">${bytes(r.rss)}</td><td class="num">${num(r.mem_pct, 1)}</td>
       <td>${r.spark_cpu ? sparkline(r.spark_cpu, { max: cpuMax, w: 56 }) : ""}</td><td>${r.spark_rss ? sparkline(r.spark_rss, { color: "var(--s2)", max: rssMax, w: 56 }) : ""}</td>
-      <td class="num mono">${r.pid}</td><td class="c-user">${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
-      <td class="mono grow">${r.cmd ? `<button type="button" class="cell-btn ${openCmds.has(String(r.pid)) ? "open" : "ellipsis"}" data-cmd="${r.pid}" aria-expanded="${openCmds.has(String(r.pid))}" title="${esc(openCmds.has(String(r.pid)) ? "" : r.cmd)}">${esc(r.cmd)}</button>` : ""}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => `<span title="${esc(flagTip(f))}">${pill("watch", flagLabel(f))}</span>`).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
+      <td class="num mono">${esc(r.pid)}</td><td class="c-user">${esc(r.user)}</td><td class="num">${duration(r.uptime_s)}</td>
+      <td class="mono grow">${r.cmd ? `<button type="button" class="cell-btn ${openCmds.has(String(r.pid)) ? "open" : "ellipsis"}" data-cmd="${esc(r.pid)}" aria-expanded="${openCmds.has(String(r.pid))}" title="${esc(openCmds.has(String(r.pid)) ? "" : r.cmd)}">${esc(r.cmd)}</button>` : ""}</td>${anyFlag ? `<td>${(r.flags || []).map((f) => `<span title="${esc(flagTip(f))}">${pill("watch", flagLabel(f))}</span>`).join(" ")}</td>` : ""}</tr>`).join("")}</tbody></table>`);
 }
 
 function flagLabel(f) {
@@ -1490,9 +1490,9 @@ function battery(s, root) {
       const tp = d.temperature || {};
       return `<div style="margin-bottom:14px"><h4 class="sub-head"><span>${esc(d.device?.model || `Disk ${d.index}`)} <span class="tag">${esc(d.device?.bus || "")}</span></span>${h.available ? ssdPill(s, h) : ""}</h4>
         ${h.available ? `<div class="stat-grid">
-          ${hstat(t("hw.wear"), `${h.percentage_used}<small>%</small>`, t("hw.wearSub"), "NVMe health log: Percentage Used")}
-          ${hstat(t("hw.temp"), `${h.temperature_c}<small> °C</small>`)}
-          ${hstat(t("hw.spare"), `${h.available_spare_pct}<small>%</small>`, t("hw.spareSub"), "NVMe health log: Available Spare")}
+          ${hstat(t("hw.wear"), `${num(h.percentage_used, 0)}<small>%</small>`, t("hw.wearSub"), "NVMe health log: Percentage Used")}
+          ${hstat(t("hw.temp"), `${num(h.temperature_c, 0)}<small> °C</small>`)}
+          ${hstat(t("hw.spare"), `${num(h.available_spare_pct, 0)}<small>%</small>`, t("hw.spareSub"), "NVMe health log: Available Spare")}
           ${hstat(t("hw.hours"), num(h.power_on_hours, 0))}
           ${hstat(t("hw.written"), tib(h.data_written_bytes))}
           ${hstat(t("hw.read"), tib(h.data_read_bytes))}
@@ -1572,8 +1572,8 @@ function actions(s, root) {
   setHTML($("#ac-runs"), `<div class="card-head"><h3 class="card-title">${esc(t("ac.runs"))}</h3><span class="spacer"></span></div>
     <div class="table-wrap"><table class="t stackable"><thead><tr><th>${esc(t("ac.col.time"))}</th><th>${esc(t("ac.col.action"))}</th><th>${esc(t("ac.col.status"))}</th><th>${esc(t("ac.col.result"))}</th><th>${esc(t("ac.col.undo"))}</th></tr></thead><tbody>
     ${runs.map((r) => {
-      const btn = r.status === "pending" ? `<button class="btn sm" type="button" data-undo="${r.id}" data-cancel="1">${icon.close} ${esc(t("btn.cancel"))}</button>`
-        : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${r.id}">${icon.undo} ${esc(t("btn.undo"))}</button>` : "";
+      const btn = r.status === "pending" ? `<button class="btn sm" type="button" data-undo="${esc(r.id)}" data-cancel="1">${icon.close} ${esc(t("btn.cancel"))}</button>`
+        : r.status === "done" && r.has_backup ? `<button class="btn sm" type="button" data-undo="${esc(r.id)}">${icon.undo} ${esc(t("btn.undo"))}</button>` : "";
       // Empty cells say "n/a"; on a phone they are left out of the stacked row.
       return `<tr><td class="muted s-meta" style="white-space:nowrap">${hhmm(r.created_ts)} · ${dateShort(r.created_ts)}</td><td class="s-main">${prose(r.title)}</td><td class="s-val">${pill(RUN_LEVEL[r.status] || "neutral", stLbl(r.status))}</td>
       <td class="small ${r.result ? "s-detail" : "s-empty"}">${r.result ? `${expandCell(`run-${r.id}`, r.result)}${techBox(r.technical)}` : naCell()}</td>
