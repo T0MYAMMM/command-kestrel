@@ -37,7 +37,8 @@ impl Drop for Tmp {
     }
 }
 
-/// The daemon's own `Ctx` on a temp database, with `extra` TOML appended to the config.
+/// The daemon's own `Ctx` on a temp database. `extra` TOML is appended right
+/// after the `[paths]` database line: extra `[paths]` keys first, then other tables.
 pub(crate) fn ctx(tmp: &Tmp, mode: Mode, extra: &str) -> Arc<Ctx> {
     let text = format!(
         "[paths]\ndb = \"{}\"\n{extra}\n",
