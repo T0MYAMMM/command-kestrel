@@ -644,6 +644,35 @@ function renderLangToggle() {
   document.querySelectorAll("#lang [data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang())));
 }
 
+// ---------- theme ----------
+// "system" follows prefers-color-scheme; "light" and "dark" pin one. js/theme.js
+// applies the saved choice before the first paint, so there is no flash.
+const THEMES = ["system", "light", "dark"];
+const THEME_ICON = { system: "themeAuto", light: "sun", dark: "moon" };
+
+function themeMode() {
+  const m = store.get("theme", "system");
+  return THEMES.includes(m) ? m : "system";
+}
+
+function renderThemeToggle() {
+  const mode = themeMode();
+  const next = THEMES[(THEMES.indexOf(mode) + 1) % THEMES.length];
+  const label = t("theme.label", { mode: t(`theme.${mode}`), next: t(`theme.${next}`) });
+  const b = document.getElementById("btn-theme");
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  document.getElementById("ic-theme").innerHTML = icon[THEME_ICON[mode]];
+}
+
+function cycleTheme() {
+  const mode = THEMES[(THEMES.indexOf(themeMode()) + 1) % THEMES.length];
+  store.set("theme", mode);
+  if (mode === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = mode;
+  renderThemeToggle();
+}
+
 /** Apply a language locally: static text, toggle state, then rebuild every view. */
 function applyLang(code) {
   const changed = setLang(code);
@@ -651,6 +680,7 @@ function applyLang(code) {
   store.set("lang", lang());
   applyStatic();
   renderLangToggle();
+  renderThemeToggle();
   document.getElementById("greet").textContent = greeting();
   if (changed) {
     views.reset();
@@ -713,6 +743,7 @@ function boot() {
   document.documentElement.lang = lang();
   applyStatic();
   renderLangToggle();
+  renderThemeToggle();
   document.getElementById("ic-search").innerHTML = icon.search;
   document.getElementById("ic-bell").innerHTML = icon.bell;
   document.getElementById("greet").textContent = greeting();
@@ -736,6 +767,7 @@ function boot() {
   document.getElementById("btn-bell").addEventListener("click", (e) => { e.stopPropagation(); toggleBell(); });
   document.addEventListener("click", (e) => { if (!e.target.closest("#notif") && !e.target.closest("#btn-bell")) toggleBell(false); });
   document.getElementById("btn-palette").addEventListener("click", openPalette);
+  document.getElementById("btn-theme").addEventListener("click", cycleTheme);
   bindDialog();
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }

@@ -173,7 +173,7 @@ const rangeLabel = () => t(`range.${app.range}`);
 /** Length of each chart time range (ms). */
 const RANGE_MS = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3, "90d": 90 * 86400e3 };
 /** Shades for stacked bars, darkest first; the free remainder is --s4. */
-const SHADES = ["var(--s1)", "#4d5348", "var(--s2)", "#727c6b", "var(--s3)", "#a3ab9c", "#bcc3b5", "#d3d8cd", "#eceee8"];
+const SHADES = ["var(--s1)", "var(--sh2)", "var(--s2)", "var(--sh4)", "var(--s3)", "var(--sh6)", "var(--sh7)", "var(--sh8)", "var(--sh9)"];
 /** Worst live alert among ids (exact or prefix), or undefined. */
 function worstAlert(s, ids) {
   const order = { critical: 0, watch: 1, info: 2 };
