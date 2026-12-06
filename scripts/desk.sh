@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Desktop widget (kestrel-desk.exe): a small native panel on the Windows wallpaper.
-# Run from WSL in a source checkout. (On native Windows, see README.)
+# Run from WSL in a source checkout. (On native Windows, see docs/guide.md.)
 # Usage: scripts/desk.sh install | remove | restart | status
 #   install  copy the exe to %LOCALAPPDATA%\kestrel\bin (survives `wsl --shutdown`),
 #            add a hidden Startup script and start it now

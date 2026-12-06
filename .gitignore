@@ -20,3 +20,6 @@ credentials*.json
 .playwright-mcp/
 # release packaging
 /dist/
+# python bytecode
+__pycache__/
+*.pyc

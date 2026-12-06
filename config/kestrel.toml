@@ -68,7 +68,7 @@ battery_health_pct = 80
 helper = ""            # WSL only: Windows kestrel.exe (default: next to kestrel, or the cross-compiled build)
 db = ""                # default: ~/.local/share/kestrel, ~/Library/Application Support/kestrel, %LOCALAPPDATA%\kestrel
 windows_actions_dir = ""  # default: %LOCALAPPDATA%\kestrel\actions
-cleaner_script = ""    # optional PowerShell cleanup script with -Action Report|Clean (see README)
+cleaner_script = ""    # optional PowerShell cleanup script with -Action Report|Clean (see docs/guide.md)
 docker_cli = ""        # default: docker.exe in WSL, docker elsewhere
 
 [scan]                 # empty = platform default

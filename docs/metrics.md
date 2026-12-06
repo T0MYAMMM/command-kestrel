@@ -110,9 +110,9 @@ and its alert always show the same level. The target marker comes from
 ## History keys
 
 `host.cpu`, `host.mem.in_use`, `host.mem.available`, `host.commit`,
-`host.swap.used`, `sys.free`, `sys.used`, `vol.<letter-or-mount>.free|used`,
+`host.swap.used`, `sys.free`, `sys.used`, `vol.<id>.free|used` (`<id>` is the drive letter or mount point),
 `cpu.temp`, `ssd.temp`, `ssd.used_pct`, `battery.percent`, `battery.health`,
-`battery.rate_mw`, `collector.rss`, `collector.cpu`, `reclaimable.total`,
+`battery.rate_mw`, `battery.full_mwh`, `collector.rss`, `collector.cpu`, `reclaimable.total`,
 `docker.host`; WSL only: `wsl.cpu`, `wsl.mem.used`, `wsl.mem.cache`,
 `wsl.swap.used`, `vmmem.ws`, `vmmem.cpu`, `distro.<name>.host|used`.
 `GET /api/history/keys` lists what exists.
