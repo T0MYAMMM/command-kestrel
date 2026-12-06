@@ -116,6 +116,9 @@ impl Helper {
                 }
             }
             st.last_attempt = Some(Instant::now());
+            // A new helper announces its own pid; never keep a dead one's,
+            // or a later kill could hit a reused pid.
+            st.windows_pid = None;
         }
         if !self.path.exists() {
             let msg = tr!(
