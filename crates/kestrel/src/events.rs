@@ -91,6 +91,16 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 None => tr!("Process {}.", "Proses {}.", a["pid"]),
             },
         ),
+        "helper.restarted" => (
+            tr!(
+                "Restarted the Windows helper",
+                "Helper Windows dinyalakan ulang"
+            ),
+            tr!(
+                "It stopped answering, so Kestrel ended it and started a new one.",
+                "Helper berhenti merespons, jadi Kestrel menghentikannya dan menyalakan yang baru."
+            ),
+        ),
         "job.done" => (
             tr!(
                 "Done: {}",
@@ -625,6 +635,15 @@ mod tests {
         assert!(d.contains("within 2 hours (run 4)"), "{d}");
         let (_, d) = crate::i18n::with_lang("id", || render("action.timed_out", &a).unwrap());
         assert!(d.contains("dalam 2 jam (run 4)"), "{d}");
+    }
+
+    #[test]
+    fn helper_restart_text() {
+        let a = json!({"count": 1});
+        let (t, _) = crate::i18n::with_lang("en", || render("helper.restarted", &a).unwrap());
+        assert_eq!(t, "Restarted the Windows helper");
+        let (t, _) = crate::i18n::with_lang("id", || render("helper.restarted", &a).unwrap());
+        assert_eq!(t, "Helper Windows dinyalakan ulang");
     }
 
     #[test]
