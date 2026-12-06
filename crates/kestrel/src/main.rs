@@ -234,6 +234,12 @@ fn serve(cfg: Config, mode: Mode) {
             serde_json::json!({"pid": std::process::id(), "mode": mode.id()}),
         ),
     );
+    let interrupted = actions::reconcile_interrupted(&ctx.db);
+    if interrupted > 0 {
+        log(&format!(
+            "{interrupted} fix run(s) were interrupted by the last stop; marked failed"
+        ));
+    }
     collector::start(ctx.clone());
     let exec_ctx = ctx.clone();
     std::thread::Builder::new()

@@ -186,6 +186,14 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
             tr!("Failed: {}", "Gagal: {}", s(&a["title"])),
             plain_error(&a["error"]),
         ),
+        "action.interrupted" => (
+            tr!("Interrupted: {}", "Terputus: {}", s(&a["title"])),
+            tr!(
+                "Kestrel stopped while this fix was running (run {}). It may not have finished.",
+                "Kestrel berhenti saat perbaikan ini berjalan (run {}). Mungkin belum selesai.",
+                a["run"]
+            ),
+        ),
         "action.script_done" => (
             if a["ok"] == true {
                 tr!("Windows script finished", "Skrip Windows selesai")
@@ -584,6 +592,16 @@ mod tests {
         let (t, _) = render("action.approved", &args).unwrap();
         assert_eq!(t, "Approved: Shrink the disk");
         assert!(render("no.such.key", &args).is_none());
+    }
+
+    #[test]
+    fn interrupted_run_text() {
+        let a = json!({"run": 12, "title": "Shrink the disk"});
+        let (t, d) = crate::i18n::with_lang("en", || render("action.interrupted", &a).unwrap());
+        assert_eq!(t, "Interrupted: Shrink the disk");
+        assert!(d.contains("(run 12)"), "{d}");
+        let (t, _) = crate::i18n::with_lang("id", || render("action.interrupted", &a).unwrap());
+        assert_eq!(t, "Terputus: Shrink the disk");
     }
 
     #[test]

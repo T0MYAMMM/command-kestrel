@@ -749,6 +749,27 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
     Ok(id)
 }
 
+/// Runs a previous process left in `running` (it stopped mid-run): mark them
+/// failed and log each one. Call once at startup, before the executor.
+pub fn reconcile_interrupted(db: &crate::db::Db) -> usize {
+    let runs = db.fail_interrupted(&interrupted_text());
+    for (id, title) in &runs {
+        db.event_msg(
+            "watch",
+            "action",
+            &Msg::new("action.interrupted", json!({"run": id, "title": title})),
+        );
+    }
+    runs.len()
+}
+
+fn interrupted_text() -> String {
+    tr!(
+        "Kestrel stopped while this fix was running, so it may not have finished. Check the result, then run it again if needed.",
+        "Kestrel berhenti saat perbaikan ini berjalan, jadi mungkin belum selesai. Periksa hasilnya, lalu jalankan lagi bila perlu."
+    )
+}
+
 /// Why a second approval of the same fix was refused.
 fn already_active(run: i64) -> String {
     tr!(
@@ -1288,6 +1309,26 @@ pub fn total_estimate(plans: &[Plan]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_reconcile_logs_each_interrupted_run() {
+        let db = crate::db::Db::memory();
+        let crate::db::Queued::New(id) =
+            db.create_run("x", "Shrink", now_ms(), "cmd", None).unwrap()
+        else {
+            panic!("must queue");
+        };
+        db.update_run(id, "running", None, None).unwrap();
+        assert_eq!(reconcile_interrupted(&db), 1);
+        assert_eq!(db.run(id).unwrap().1, "failed");
+        let ev = db.events(5).unwrap();
+        assert!(
+            ev.iter()
+                .any(|e| e["title"].as_str().unwrap_or("").contains("Shrink")),
+            "{ev:?}"
+        );
+        assert_eq!(reconcile_interrupted(&db), 0, "nothing left to reconcile");
+    }
 
     #[test]
     fn refusal_reads_as_a_sentence_in_both_languages() {

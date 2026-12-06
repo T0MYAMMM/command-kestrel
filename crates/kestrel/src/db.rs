@@ -597,6 +597,25 @@ impl Db {
         .unwrap_or_default()
     }
 
+    /// Mark runs left in `running` by an earlier process as failed with
+    /// `result`; returns their ids and titles. Called once when `serve`
+    /// starts, before the executor, so no run of this process is touched.
+    pub fn fail_interrupted(&self, result: &str) -> Vec<(i64, String)> {
+        self.with(|c| {
+            let rows: Vec<(i64, String)> = {
+                let mut st = c.prepare("SELECT id, title FROM runs WHERE status = 'running'")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            c.execute(
+                "UPDATE runs SET status = 'failed', result = ?1, finished_ts = ?2 WHERE status = 'running'",
+                params![result, now_ms() as i64],
+            )?;
+            Ok(rows)
+        })
+        .unwrap_or_default()
+    }
+
     /// Mark one pending run as cancelled (the Undo button). Returns true if it was pending.
     pub fn cancel_pending(&self, id: i64) -> bool {
         self.with(|c| c.execute("UPDATE runs SET status = 'cancelled', finished_ts = ?2 WHERE id = ?1 AND status = 'pending'", params![id, now_ms() as i64]))
@@ -960,6 +979,37 @@ mod tests {
         };
         assert!(db.cancel_pending(id));
         assert!(!db.cancel_pending(id));
+    }
+
+    #[test]
+    fn startup_fails_only_runs_left_running() {
+        let db = Db::memory();
+        let ids: Vec<i64> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|a| match queue(&db, a) {
+                Queued::New(id) => id,
+                Queued::Busy(_) => panic!("must queue"),
+            })
+            .collect();
+        db.update_run(ids[0], "running", None, None).unwrap();
+        db.update_run(ids[1], "external", None, None).unwrap();
+        db.update_run(ids[2], "done", Some("ok"), None).unwrap();
+        let hit = db.fail_interrupted("stopped");
+        assert_eq!(hit, vec![(ids[0], "X".to_string())]);
+        let status = |id| db.run(id).unwrap().1;
+        assert_eq!(status(ids[0]), "failed");
+        assert_eq!(status(ids[1]), "external", "Windows may still finish it");
+        assert_eq!(status(ids[2]), "done");
+        assert_eq!(
+            status(ids[3]),
+            "pending",
+            "Cancel still works after a restart"
+        );
+        let runs = db.runs(10).unwrap();
+        let row = runs.iter().find(|r| r["id"] == ids[0]).unwrap();
+        assert_eq!(row["result"], "stopped");
+        assert!(row["finished_ts"].as_i64().is_some());
+        assert!(db.fail_interrupted("again").is_empty());
     }
 
     #[test]
