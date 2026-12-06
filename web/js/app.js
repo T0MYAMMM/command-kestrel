@@ -1,7 +1,7 @@
 // App shell: tabs, polling (paused when the tab is hidden), notifications,
 // source tooltips, Review dialog, Undo toasts, command palette, language toggle.
 
-import { ago, bytes, capFirst, duration, esc, foldNotices, greeting, shape, hhmm, hhmmss, na, num, prose } from "./fmt.js";
+import { ago, bytes, capFirst, duration, esc, foldNotices, greeting, shape, hhmm, hhmmss, na, num, prose, th } from "./fmt.js";
 import { applyStatic, lang, levelClass, levelLabel, riskClass, riskLabel, setLang, t } from "./i18n.js";
 import { icon, statusIcon } from "./icons.js";
 import * as views from "./views.js";
@@ -260,7 +260,7 @@ function renderFooter(s) {
   const helperDown = c.helper && !c.helper.in_process && !c.helper.running
     ? `<span class="sep" aria-hidden="true"></span><span>${esc(t("footer.helper", { host: hostName(s) }))}: ${esc(c.helper.last_error_short || t("footer.helperDown"))}</span>` : "";
   const html = `
-    <span ${attr(tech, s.now)}>${t("footer.uses", { mem: `<b>${esc(bytes(mem))}</b>` })}</span>
+    <span ${attr(tech, s.now)}>${th("footer.uses", { mem: `<b>${esc(bytes(mem))}</b>` }, ["mem"])}</span>
     <span class="sep" aria-hidden="true"></span>
     <span>${esc(t("footer.every", { n: every }))}</span>
     ${helperDown}
@@ -324,7 +324,7 @@ function renderBell(s) {
   // Entries are past events: each shows when it happened and, while the alert
   // is still open, what it says now.
   const html = `<div class="sub-head"><span>${esc(t("notif.title"))} <span class="muted small" style="font-weight:400">${esc(t("notif.sub"))}</span></span><a href="#/log" id="notif-all">${esc(t("notif.seeLog"))}</a></div>
-    ${items.some((e) => e.ts > seen) ? `<p class="muted small notif-key">${t("notif.newKey", { dot: '<i class="new-dot" aria-hidden="true"></i>' })}</p>` : ""}
+    ${items.some((e) => e.ts > seen) ? `<p class="muted small notif-key">${th("notif.newKey", { dot: '<i class="new-dot" aria-hidden="true"></i>' }, ["dot"])}</p>` : ""}
     ${items.length ? `<ul class="notif-list">${items.map((e) => {
       const l = levelClass(e.level);
       const live = e.kind === "alert" ? liveAlert(e, s) : null;
@@ -546,7 +546,7 @@ export async function review(id) {
 function countdownToast(runId, title, secs) {
   let left = secs;
   // Screen readers hear the start time once; the visible count is aria-hidden.
-  const msg = `${t("toast.startsIn", { title: esc(title), count: `<span class="count" aria-hidden="true">${left} s</span>` })}<span class="sr-only">${esc(t("toast.startsInSr", { n: secs }))}</span>`;
+  const msg = `${th("toast.startsIn", { title, count: `<span class="count" aria-hidden="true">${left} s</span>` }, ["count"])}<span class="sr-only">${esc(t("toast.startsInSr", { n: secs }))}</span>`;
   const tt = toast(msg, {
     actionLabel: t("btn.cancel"),
     ms: 0,
@@ -567,7 +567,7 @@ function countdownToast(runId, title, secs) {
     if (left <= 0) {
       clearInterval(timer);
       tt.close();
-      toast(t("toast.running", { title: esc(title) }));
+      toast(th("toast.running", { title }));
       poll();
     } else if (count) {
       count.textContent = `${left} s`;
@@ -644,6 +644,35 @@ function renderLangToggle() {
   document.querySelectorAll("#lang [data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang())));
 }
 
+// ---------- theme ----------
+// "system" follows prefers-color-scheme; "light" and "dark" pin one. js/theme.js
+// applies the saved choice before the first paint, so there is no flash.
+const THEMES = ["system", "light", "dark"];
+const THEME_ICON = { system: "themeAuto", light: "sun", dark: "moon" };
+
+function themeMode() {
+  const m = store.get("theme", "system");
+  return THEMES.includes(m) ? m : "system";
+}
+
+function renderThemeToggle() {
+  const mode = themeMode();
+  const next = THEMES[(THEMES.indexOf(mode) + 1) % THEMES.length];
+  const label = t("theme.label", { mode: t(`theme.${mode}`), next: t(`theme.${next}`) });
+  const b = document.getElementById("btn-theme");
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  document.getElementById("ic-theme").innerHTML = icon[THEME_ICON[mode]];
+}
+
+function cycleTheme() {
+  const mode = THEMES[(THEMES.indexOf(themeMode()) + 1) % THEMES.length];
+  store.set("theme", mode);
+  if (mode === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = mode;
+  renderThemeToggle();
+}
+
 /** Apply a language locally: static text, toggle state, then rebuild every view. */
 function applyLang(code) {
   const changed = setLang(code);
@@ -651,6 +680,7 @@ function applyLang(code) {
   store.set("lang", lang());
   applyStatic();
   renderLangToggle();
+  renderThemeToggle();
   document.getElementById("greet").textContent = greeting();
   if (changed) {
     views.reset();
@@ -713,6 +743,7 @@ function boot() {
   document.documentElement.lang = lang();
   applyStatic();
   renderLangToggle();
+  renderThemeToggle();
   document.getElementById("ic-search").innerHTML = icon.search;
   document.getElementById("ic-bell").innerHTML = icon.bell;
   document.getElementById("greet").textContent = greeting();
@@ -736,6 +767,7 @@ function boot() {
   document.getElementById("btn-bell").addEventListener("click", (e) => { e.stopPropagation(); toggleBell(); });
   document.addEventListener("click", (e) => { if (!e.target.closest("#notif") && !e.target.closest("#btn-bell")) toggleBell(false); });
   document.getElementById("btn-palette").addEventListener("click", openPalette);
+  document.getElementById("btn-theme").addEventListener("click", cycleTheme);
   bindDialog();
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }

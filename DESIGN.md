@@ -99,6 +99,66 @@ The old `--ink-3 #7b8074` (3.88 on card, 2.53 on frame), the old white-on-coral
 danger button (4.35) and the old series `--s3 #c9d0c2` / `--s4` without outline
 (1.51 / 1.18) failed these checks and were replaced.
 
+### Dark theme
+
+Same character at night: the sage, ivory and charcoal swap places. Surfaces are
+charcoal with a green cast, text is ivory, and status keeps its four hues, lifted
+so they read on a dark card. Colour still appears only for status. The light
+theme is the default. Dark is there because the dashboard often stays open next
+to a dark terminal or editor, and a bright frame there is glare, not information.
+
+**Mechanism.** Light tokens sit on `:root`. The dark values are in two blocks
+in `web/styles.css` that **must stay identical**:
+`@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }` and
+`:root[data-theme="dark"]`. The header toggle (`#btn-theme`) cycles
+system → light → dark. It saves `kestrel.theme` in localStorage, inside
+try/catch, so an unreadable store falls back to the system setting.
+`web/js/theme.js` sets `data-theme` before the stylesheet loads, so the page
+never flashes the wrong theme. CSP blocks inline scripts, so it is an external
+file. Charts, the hero and the brand mark only use `var(--…)`. Never add a hex
+or rgba value in JS or in a rule; add a token to both themes instead.
+
+| Token | Dark hex | Token | Dark hex |
+|---|---|---|---|
+| `--bg` | `#121510` | `--ink` | `#ecebe3` |
+| `--frame` | `#191d17` | `--ink-2` | `#c5c8bc` |
+| `--card` | `#21251e` | `--ink-3` | `#a0a596` |
+| `--card-2` | `#282d25` | `--ink-4` | `#5f6559` (decoration only) |
+| `--cream` / `--cream-line` | `#2c2820` / `#4a4130` | `--line` / `--line-strong` | `#31362e` / `#42483e` |
+| `--crit` / `--crit-ink` | `#e2785f` / `#f2a48f` | `--crit-bg` / `--crit-line` | `#3b231d` / `#63382c` |
+| `--warn` / `--warn-ink` | `#d09a3c` / `#ebbf6f` | `--warn-bg` / `--warn-line` | `#33291a` / `#5b4624` |
+| `--info` / `--info-ink` | `#4fa9ae` / `#8ccdd0` | `--info-bg` / `--info-line` | `#182f30` / `#2b5051` |
+| `--ok` | `#8fb986` | `--ok-bg` / `--ok-line` | `#1f2d1d` / `#36502f` |
+| `--s1` / `--s2` | `#e3e6dc` / `#a9b2a0` | `--s3` / `--s4` | `#7d8775` / `#353b31` |
+| `--on-status` (text or icon on a status fill) | `#121510` | `--row-hl` / `--thumb-top` | `#2e2a1f` / `#3a3222` |
+| `--pop-bg` / `--pop-ink` / `--pop-ink-2` (tooltips, toast) | `#3a4036` / `#f2f1ea` / `#c4c7bb` | `--code-bg` / `--code-ink` | `#10120e` / `#e9eadf` |
+
+Role tokens added for both themes so that no rule hardcodes a colour:
+- `--scrim`, `--ink-hover`, `--on-status`, `--pop-*`, `--code-*`, `--row-hl`, `--thumb-top`
+- `--brand-perch`, `--callout-*`
+- the storage shades `--sh2…--sh9`
+- the hero gradient `--hero-1…3`, the iso block faces `--iso-*`, and `--pin-ring`
+
+Their light values match the earlier hardcoded ones, so the light theme looks
+the same as before.
+
+Measured contrast (dark):
+
+| Pair | Ratio | Needs |
+|---|---|---|
+| `--ink` / `--ink-2` / `--ink-3` on `--card` | 13.03 / 9.17 / 6.17 | 4.5 |
+| `--ink-3` on `--card-2` / `--cream` / `--row-hl` / `--frame` | 5.57 / 5.81 / 5.67 / 6.76 | 4.5 |
+| `--ink-2` on `--frame` | 10.05 | 4.5 |
+| `--crit-ink` / `--warn-ink` / `--info-ink` on their tint | 7.26 / 8.29 / 7.90 | 4.5 |
+| `--ok` on `--ok-bg` | 6.51 | 4.5 |
+| `--pop-ink` / `--pop-ink-2` on `--pop-bg` | 9.43 / 6.22 | 4.5 |
+| `--on-status` on `--crit-ink` (danger button) | 9.19 | 4.5 |
+| `--code-ink` on `--code-bg` | 15.52 | 4.5 |
+| `--crit` / `--warn` / `--info` / `--ok` marks on `--card` | 5.26 / 6.21 / 5.65 / 7.01 | 3 (graphic) |
+| `--on-status` icon on `--crit` / `--warn` / `--info` / `--ok` | 6.21 / 7.34 / 6.68 / 8.29 | 3 (graphic) |
+| `--s1` / `--s2` / `--s3` on `--card` | 12.33 / 7.09 / 4.15 | 3 (graphic) |
+| focus ring `--info` on `--card` / on `--frame` | 5.65 / 6.20 | 3 (graphic) |
+
 ## 4. Typography
 
 - **Plus Jakarta Sans** (variable, self-hosted in `web/fonts/`, no CDN). Chosen
@@ -516,6 +576,9 @@ Format: **cause + one action**.
 ## 12. Accessibility
 
 - WCAG AA contrast for all text (section 3); 3:1 for marks and outlines.
+  Both themes are measured (section 3, "Dark theme").
+- Theme toggle: an icon button with an `aria-label` that names the current mode and
+  the next one ("Theme: dark. Switch to same as the system"), translated.
 - Landmarks: `header`, `nav`, `main`, `footer`; one `h1` (the tab title, also
   in `<title>`); `lang` follows the language switch.
 - Tabs: ARIA tab pattern, `aria-controls` / `aria-labelledby` to `role="tabpanel"`,

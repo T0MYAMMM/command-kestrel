@@ -121,6 +121,16 @@ export function esc(s) {
 }
 
 /**
+ * A translation whose text carries markup (`<b>{title}</b>`), filled with
+ * escaped values. Names in `raw` are markup the caller built (already safe).
+ */
+export function th(key, vars = {}, raw = []) {
+  const safe = {};
+  for (const [k, v] of Object.entries(vars)) safe[k] = raw.includes(k) ? v : esc(v);
+  return t(key, safe);
+}
+
+/**
  * Attribute string for the "source" tooltip. Hover shows it per number; the
  * keyboard reaches all sources of a card through its (i) button, so numbers
  * are not tab stops.

@@ -15,10 +15,10 @@ const P = (x, y, z) => [(x - y) * C30, (x + y) * S30 - z];
 const pts = (arr) => arr.map((p) => P(...p).map((v) => v.toFixed(2)).join(",")).join(" ");
 
 const KIND = {
-  windows: { top: "#e6e8df", left: "#c9cdc0", right: "#b3b8aa", h: 2.0 },
-  wsl: { top: "#ffffff", left: "#e4e5de", right: "#cfd1c8", h: 3.3 },
-  docker: { top: "#dfe6e2", left: "#bcc8c2", right: "#a6b3ad", h: 2.6 },
-  system: { top: "#d9d8cf", left: "#bdbcb1", right: "#a9a89d", h: 1.2 },
+  windows: { top: "var(--iso-host-t)", left: "var(--iso-host-l)", right: "var(--iso-host-r)", h: 2.0 },
+  wsl: { top: "var(--iso-wsl-t)", left: "var(--iso-wsl-l)", right: "var(--iso-wsl-r)", h: 3.3 },
+  docker: { top: "var(--iso-dock-t)", left: "var(--iso-dock-l)", right: "var(--iso-dock-r)", h: 2.6 },
+  system: { top: "var(--iso-sys-t)", left: "var(--iso-sys-l)", right: "var(--iso-sys-r)", h: 1.2 },
 };
 // The host OS block ("windows" in the API on every platform: Windows, Linux or macOS).
 KIND.host = KIND.windows;
@@ -60,7 +60,7 @@ function racks(x, y, w, d, h) {
   const n = Math.max(1, Math.round(h / 0.45));
   for (let i = 1; i < n; i++) {
     const z = (h * i) / n;
-    s += `<polyline points="${pts([[x + w, y + 0.06, z], [x + w, y + d - 0.06, z]])}" fill="none" stroke="rgba(35,38,31,.10)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+    s += `<polyline points="${pts([[x + w, y + 0.06, z], [x + w, y + d - 0.06, z]])}" fill="none" stroke="var(--iso-edge)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
   }
   return s;
 }
@@ -90,12 +90,12 @@ export function renderHero(scene, data, onPick, legend) {
   const placed = [];
   layout(items, 0, 0, S, Math.max(usedDepth, 0.01), placed);
 
-  const slab = { top: "#a8b59b", left: "#8a977e", right: "#76836b" };
+  const slab = { top: "var(--iso-slab-t)", left: "var(--iso-slab-l)", right: "var(--iso-slab-r)" };
   let svg = box(0, 0, -T, S, S, T, slab);
   // dotted free area
   if (freeFrac > 0.002) {
     const fy = usedDepth;
-    svg += `<polygon points="${pts([[0.08, fy + 0.08, 0.002], [S - 0.08, fy + 0.08, 0.002], [S - 0.08, S - 0.08, 0.002], [0.08, S - 0.08, 0.002]])}" fill="url(#freeDots)" stroke="#f3f5ef" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
+    svg += `<polygon points="${pts([[0.08, fy + 0.08, 0.002], [S - 0.08, fy + 0.08, 0.002], [S - 0.08, S - 0.08, 0.002], [0.08, S - 0.08, 0.002]])}" fill="url(#freeDots)" stroke="var(--iso-free-line)" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
   }
   const anchors = [];
   placed.sort((a, b) => a.x + a.w / 2 + a.y + a.d / 2 - (b.x + b.w / 2 + b.y + b.d / 2));
@@ -109,13 +109,13 @@ export function renderHero(scene, data, onPick, legend) {
       // Solid part = real usage; translucent part above = space that can be freed (still on the host).
       const hs = Math.max(0.15, h * (it.usedBytes / it.bytes));
       shape = box(x, y, 0, w, d, hs, k) +
-        box(x, y, hs, w, d, h - hs, { top: "rgba(255,255,255,.55)", left: "rgba(220,236,236,.75)", right: "rgba(185,216,216,.75)" }) +
-        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="#2c7a80" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
+        box(x, y, hs, w, d, h - hs, { top: "var(--iso-cap-t)", left: "var(--iso-cap-l)", right: "var(--iso-cap-r)" }) +
+        `<polygon points="${pts([[x, y, h], [x + w, y, h], [x + w, y + d, h], [x, y + d, h]])}" fill="none" stroke="var(--info)" stroke-width="1.2" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>`;
     } else {
       shape = box(x, y, 0, w, d, h, k);
     }
     const i = Math.min(0.18, w / 6, d / 6);
-    const roof = `<polygon points="${pts([[x + i, y + i, h], [x + w - i, y + i, h], [x + w - i, y + d - i, h], [x + i, y + d - i, h]])}" fill="none" stroke="rgba(35,38,31,.12)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+    const roof = `<polygon points="${pts([[x + i, y + i, h], [x + w - i, y + i, h], [x + w - i, y + d - i, h], [x + i, y + d - i, h]])}" fill="none" stroke="var(--iso-roof)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
     svg += `<g class="blk" data-key="${esc(it.key)}" style="cursor:pointer">${shape}${roof}${racks(x, y, w, d, h)}<title>${esc(it.label)}: ${esc(bytes(it.bytes))}</title></g>`;
     anchors.push({ ...it, at: P(x + w / 2, y + d / 2, h) });
   }
@@ -143,13 +143,13 @@ export function renderHero(scene, data, onPick, legend) {
     const color = { critical: "var(--crit)", watch: "var(--warn)", info: "var(--info)", healthy: "var(--ok)" }[lvl];
     const n = i + 1;
     if (narrowLegend) {
-      pins += `<circle cx="${sx}" cy="${sy}" r="10" fill="${color}" stroke="#fff" stroke-width="2"/><text x="${sx}" y="${sy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">${n}</text>`;
+      pins += `<circle cx="${sx}" cy="${sy}" r="10" fill="${color}" stroke="var(--pin-ring)" stroke-width="2"/><text x="${sx}" y="${sy + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--on-status)">${n}</text>`;
     } else {
       const side = a.disk ? 1 : i % 2 === 0 ? -1 : 1;
       const cx = Math.min(W - 130, Math.max(130, sx + side * (40 + (i % 3) * 18)));
       const cy = Math.max(46, sy - 54 - (i % 2) * 26);
-      lines += `<polyline points="${sx},${sy} ${sx},${cy + 2} ${cx},${cy + 2}" fill="none" stroke="rgba(35,38,31,.45)" stroke-width="1"/>`;
-      pins += `<circle cx="${sx}" cy="${sy}" r="9" fill="${color}" stroke="#fff" stroke-width="2.5"/><circle cx="${sx}" cy="${sy}" r="3" fill="#fff"/>`;
+      lines += `<polyline points="${sx},${sy} ${sx},${cy + 2} ${cx},${cy + 2}" fill="none" stroke="var(--iso-leader)" stroke-width="1"/>`;
+      pins += `<circle cx="${sx}" cy="${sy}" r="9" fill="${color}" stroke="var(--pin-ring)" stroke-width="2.5"/><circle cx="${sx}" cy="${sy}" r="3" fill="var(--pin-ring)"/>`;
       html.push(`<button class="callout ${lvl}" data-key="${esc(a.key)}" style="left:${cx}px;top:${cy}px" type="button" aria-label="${esc(`${a.title || a.label}: ${a.sub || ""}. ${levelLabel(lvl)}`)}">
       <span class="ic" aria-hidden="true">${statusIcon(lvl)}</span>
       <span aria-hidden="true"><span class="t1">${esc(a.title || a.label)}</span><br><span class="t2">${esc(a.sub || "")}</span></span></button>`);
@@ -160,7 +160,7 @@ export function renderHero(scene, data, onPick, legend) {
   scene.classList.toggle("narrow", W < 620);
   scene.classList.toggle("legend-mode", narrowLegend);
   scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("hero.aria", { name: data.diskName || "" }))}">
-      <defs><pattern id="freeDots" width="0.22" height="0.22" patternUnits="userSpaceOnUse"><circle cx="0.06" cy="0.06" r="0.035" fill="#eef1e9"/></pattern></defs>
+      <defs><pattern id="freeDots" width="0.22" height="0.22" patternUnits="userSpaceOnUse"><circle cx="0.06" cy="0.06" r="0.035" fill="var(--iso-free-dot)"/></pattern></defs>
       <g transform="translate(${ox} ${oy}) scale(${scale})" class="world">${svg}</g>
       ${lines}${pins}
     </svg>${html.join("")}`;
