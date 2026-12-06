@@ -33,6 +33,8 @@ mod mcp;
 mod native;
 mod platform;
 mod procs;
+#[cfg(all(test, unix))]
+mod qa_tests;
 #[cfg(unix)]
 mod scan_unix;
 mod server;
