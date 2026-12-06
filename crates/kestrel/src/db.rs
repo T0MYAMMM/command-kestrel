@@ -616,6 +616,30 @@ impl Db {
         .unwrap_or_default()
     }
 
+    /// Mark runs still waiting on a Windows script that started before
+    /// `started_before` as failed with `result`; returns their ids and titles.
+    pub fn expire_external(&self, started_before: u64, result: &str) -> Vec<(i64, String)> {
+        self.with(|c| {
+            let rows: Vec<(i64, String)> = {
+                let mut st = c.prepare(
+                    "SELECT id, title FROM runs WHERE status = 'external' AND execute_at < ?1",
+                )?;
+                let rows = st.query_map(params![started_before as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (id, _) in &rows {
+                c.execute(
+                    "UPDATE runs SET status = 'failed', result = ?2, finished_ts = ?3 WHERE id = ?1 AND status = 'external'",
+                    params![id, result, now_ms() as i64],
+                )?;
+            }
+            Ok(rows)
+        })
+        .unwrap_or_default()
+    }
+
     /// Mark one pending run as cancelled (the Undo button). Returns true if it was pending.
     pub fn cancel_pending(&self, id: i64) -> bool {
         self.with(|c| c.execute("UPDATE runs SET status = 'cancelled', finished_ts = ?2 WHERE id = ?1 AND status = 'pending'", params![id, now_ms() as i64]))
@@ -1010,6 +1034,32 @@ mod tests {
         assert_eq!(row["result"], "stopped");
         assert!(row["finished_ts"].as_i64().is_some());
         assert!(db.fail_interrupted("again").is_empty());
+    }
+
+    #[test]
+    fn only_old_external_runs_expire() {
+        let db = Db::memory();
+        let id = |action: &str, at: u64, status: &str| {
+            db.with(|c| {
+                c.execute(
+                    "INSERT INTO runs(action_id, title, created_ts, execute_at, status) VALUES (?1, 'X', ?2, ?2, ?3)",
+                    params![action, at as i64, status],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap()
+        };
+        let old = id("a", 1_000, "external");
+        let fresh = id("b", 9_000, "external");
+        let old_done = id("c", 1_000, "done");
+        let hit = db.expire_external(5_000, "late");
+        assert_eq!(hit, vec![(old, "X".to_string())]);
+        assert_eq!(db.run(old).unwrap().1, "failed");
+        assert_eq!(db.run(fresh).unwrap().1, "external");
+        assert_eq!(db.run(old_done).unwrap().1, "done");
+        // Expired runs drop out of the polled set.
+        let polled: Vec<i64> = db.due_runs(10_000).into_iter().map(|r| r.0).collect();
+        assert_eq!(polled, vec![fresh]);
     }
 
     #[test]

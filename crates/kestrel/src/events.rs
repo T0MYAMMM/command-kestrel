@@ -194,6 +194,19 @@ pub fn render(key: &str, a: &Value) -> Option<(String, String)> {
                 a["run"]
             ),
         ),
+        "action.timed_out" => (
+            tr!(
+                "No result from Windows: {}",
+                "Tidak ada hasil dari Windows: {}",
+                s(&a["title"])
+            ),
+            tr!(
+                "The script sent no result within {} hours (run {}). It may have been closed or failed.",
+                "Skrip tidak mengirim hasil dalam {} jam (run {}). Mungkin ditutup atau gagal.",
+                a["hours"],
+                a["run"]
+            ),
+        ),
         "action.script_done" => (
             if a["ok"] == true {
                 tr!("Windows script finished", "Skrip Windows selesai")
@@ -602,6 +615,16 @@ mod tests {
         assert!(d.contains("(run 12)"), "{d}");
         let (t, _) = crate::i18n::with_lang("id", || render("action.interrupted", &a).unwrap());
         assert_eq!(t, "Terputus: Shrink the disk");
+    }
+
+    #[test]
+    fn timed_out_run_text() {
+        let a = json!({"run": 4, "title": "Compact", "hours": 2});
+        let (t, d) = crate::i18n::with_lang("en", || render("action.timed_out", &a).unwrap());
+        assert_eq!(t, "No result from Windows: Compact");
+        assert!(d.contains("within 2 hours (run 4)"), "{d}");
+        let (_, d) = crate::i18n::with_lang("id", || render("action.timed_out", &a).unwrap());
+        assert!(d.contains("dalam 2 jam (run 4)"), "{d}");
     }
 
     #[test]

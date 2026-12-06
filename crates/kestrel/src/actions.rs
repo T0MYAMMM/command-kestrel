@@ -872,11 +872,17 @@ pub fn executor(
     ctx: std::sync::Arc<Ctx>,
     analysis: impl Fn(&Ctx) -> (Analysis, Extras) + Send + 'static,
 ) {
+    let mut tick: u64 = 0;
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        tick += 1;
+        // Windows results are files under /mnt/c in WSL: look every few seconds.
+        let poll_external = tick.is_multiple_of(EXTERNAL_POLL_SECS);
         for (id, action_id, status) in ctx.db.due_runs(now_ms()) {
             if status == "external" {
-                check_external(&ctx, id);
+                if poll_external {
+                    check_external(&ctx, id);
+                }
                 continue;
             }
             let (an, ex) = analysis(&ctx);
@@ -957,7 +963,42 @@ pub fn executor(
                 }
             });
         }
+        if poll_external {
+            expire_external(&ctx.db, now_ms());
+        }
     }
+}
+
+/// How often the executor looks for a Windows script's result file.
+const EXTERNAL_POLL_SECS: u64 = 5;
+/// How long a fix may wait on its Windows script before it counts as failed.
+/// The slowest script, compacting a large virtual disk, can take tens of
+/// minutes; two hours leaves room for that.
+const EXTERNAL_DEADLINE_MS: u64 = 2 * 3600 * 1000;
+
+/// Give up on Windows scripts that sent no result within the deadline: mark
+/// the run failed, log it, and stop polling for its result file.
+fn expire_external(db: &crate::db::Db, now: u64) -> usize {
+    let runs = db.expire_external(now.saturating_sub(EXTERNAL_DEADLINE_MS), &timed_out_text());
+    for (id, title) in &runs {
+        db.event_msg(
+            "watch",
+            "action",
+            &Msg::new(
+                "action.timed_out",
+                json!({"run": id, "title": title, "hours": EXTERNAL_DEADLINE_MS / 3_600_000}),
+            ),
+        );
+    }
+    runs.len()
+}
+
+fn timed_out_text() -> String {
+    tr!(
+        "No result from Windows within {} hours; the script may have been closed or failed. Check Windows, then run the fix again if needed.",
+        "Tidak ada hasil dari Windows dalam {} jam; skrip mungkin ditutup atau gagal. Periksa Windows, lalu jalankan lagi bila perlu.",
+        EXTERNAL_DEADLINE_MS / 3_600_000
+    )
 }
 
 enum Outcome {
@@ -1328,6 +1369,27 @@ mod tests {
             "{ev:?}"
         );
         assert_eq!(reconcile_interrupted(&db), 0, "nothing left to reconcile");
+    }
+
+    #[test]
+    fn windows_scripts_time_out_after_the_deadline() {
+        let db = crate::db::Db::memory();
+        let crate::db::Queued::New(id) = db.create_run("x", "Compact", 1_000, "cmd", None).unwrap()
+        else {
+            panic!("must queue");
+        };
+        db.update_run(id, "external", None, None).unwrap();
+        assert_eq!(expire_external(&db, 1_000 + EXTERNAL_DEADLINE_MS - 1), 0);
+        assert_eq!(db.run(id).unwrap().1, "external");
+        assert_eq!(expire_external(&db, 1_000 + EXTERNAL_DEADLINE_MS + 1), 1);
+        assert_eq!(db.run(id).unwrap().1, "failed");
+        assert!(db.due_runs(u64::MAX / 2).is_empty(), "no more polling");
+        let ev = db.events(5).unwrap();
+        assert!(
+            ev.iter()
+                .any(|e| e["title"].as_str().unwrap_or("").contains("Compact")),
+            "{ev:?}"
+        );
     }
 
     #[test]
