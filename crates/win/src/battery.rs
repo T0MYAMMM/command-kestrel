@@ -258,3 +258,38 @@ fn decode_text(raw: &[u8]) -> String {
         String::from_utf8_lossy(raw).to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16le_with_bom(s: &str) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn powercfg_report_is_decoded_from_utf16le_with_bom() {
+        let xml = "<DesignCapacity>  50000 </DesignCapacity>";
+        assert_eq!(decode_text(&utf16le_with_bom(xml)), xml);
+    }
+
+    #[test]
+    fn utf8_text_without_bom_is_decoded_as_is() {
+        assert_eq!(decode_text(b"<a>1</a>"), "<a>1</a>");
+        assert_eq!(decode_text("é".as_bytes()), "é");
+    }
+
+    #[test]
+    fn empty_and_tiny_input_do_not_panic() {
+        assert_eq!(decode_text(&[]), "");
+        assert_eq!(decode_text(&[0xFF]), "\u{FFFD}");
+        // BOM only.
+        assert_eq!(decode_text(&[0xFF, 0xFE]), "");
+        // Odd trailing byte after the BOM is ignored.
+        assert_eq!(decode_text(&[0xFF, 0xFE, b'a', 0, b'b']), "a");
+    }
+}

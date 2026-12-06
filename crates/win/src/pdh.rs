@@ -159,3 +159,30 @@ fn array(counter: isize) -> Vec<(String, f64)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_instances_sort_by_group_then_number_not_as_text() {
+        // PDH names processor instances "group,core".
+        let mut names = vec!["0,10", "0,2", "1,0", "0,1", "0,0"];
+        names.sort_by_key(|n| core_sort_key(n));
+        assert_eq!(names, ["0,0", "0,1", "0,2", "0,10", "1,0"]);
+    }
+
+    #[test]
+    fn core_sort_key_reads_group_and_core() {
+        assert_eq!(core_sort_key("0,3"), (0, 3));
+        assert_eq!(core_sort_key("2, 7"), (2, 7));
+        assert_eq!(core_sort_key("5"), (5, 0));
+        assert_eq!(core_sort_key(""), (u32::MAX, 0));
+    }
+
+    #[test]
+    fn the_total_instance_sorts_after_every_numbered_core() {
+        assert!(core_sort_key("_Total") > core_sort_key("63,63"));
+        assert!(core_sort_key("0,_Total") > core_sort_key("0,63"));
+    }
+}

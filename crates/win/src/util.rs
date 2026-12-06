@@ -70,3 +70,37 @@ pub fn now_ms() -> u64 {
 pub fn hilo(high: u32, low: u32) -> u64 {
     ((high as u64) << 32) | low as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_is_nul_terminated_and_round_trips_any_text() {
+        for s in ["", "C:\\Temp", "Ünïcode 名前 😀", "path with spaces"] {
+            let w = wide(s);
+            assert_eq!(w.last(), Some(&0), "NUL terminator for {s:?}");
+            assert_eq!(from_wide(&w), s);
+        }
+    }
+
+    #[test]
+    fn from_wide_stops_at_the_first_nul_and_accepts_a_buffer_without_one() {
+        assert_eq!(from_wide(&[b'a' as u16, b'b' as u16, 0, b'c' as u16]), "ab");
+        assert_eq!(from_wide(&[b'a' as u16, b'b' as u16]), "ab");
+        assert_eq!(from_wide(&[]), "");
+        assert_eq!(from_wide(&[0, 0]), "");
+        // A lone surrogate becomes U+FFFD instead of failing.
+        assert_eq!(from_wide(&[0xD800, 0]), "\u{FFFD}");
+    }
+
+    #[test]
+    fn hilo_joins_the_two_dwords() {
+        assert_eq!(hilo(0, 0), 0);
+        assert_eq!(hilo(0, u32::MAX), u32::MAX as u64);
+        assert_eq!(hilo(1, 0), 1 << 32);
+        assert_eq!(hilo(u32::MAX, u32::MAX), u64::MAX);
+        // A file of exactly 5 GiB, as FindFirstFile reports it.
+        assert_eq!(hilo(1, 1 << 30), 5 * 1024 * 1024 * 1024);
+    }
+}

@@ -399,3 +399,222 @@ fn reg_dword(root: HKEY, sub: &str, value: &str) -> Option<u32> {
     };
     (st == 0).then_some(v)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let d =
+                std::env::temp_dir().join(format!("kestrel-qa-win-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Self(d)
+        }
+        fn file(&self, name: &str) -> String {
+            self.0.join(name).to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const METADATA_GUID: [u8; 16] = [
+        0x06, 0xA2, 0x7C, 0x8B, 0x90, 0x47, 0x9A, 0x4B, 0xB8, 0xFE, 0x57, 0x5F, 0x05, 0x0F, 0x88,
+        0x6E,
+    ];
+    const VSIZE_GUID: [u8; 16] = [
+        0x24, 0x42, 0xA5, 0x2F, 0x1B, 0xCD, 0x76, 0x48, 0xB2, 0x11, 0x5D, 0xBE, 0xD8, 0x3B, 0xF4,
+        0xB8,
+    ];
+
+    #[test]
+    fn guid_bytes_uses_the_mixed_endian_layout_of_the_vhdx_spec() {
+        assert_eq!(
+            guid_bytes(
+                0x8B7C_A206,
+                0x4790,
+                0x4B9A,
+                [0xB8, 0xFE, 0x57, 0x5F, 0x05, 0x0F, 0x88, 0x6E]
+            ),
+            METADATA_GUID
+        );
+        assert_eq!(
+            guid_bytes(
+                0x2FA5_4224,
+                0xCD1B,
+                0x4876,
+                [0xB2, 0x11, 0x5D, 0xBE, 0xD8, 0x3B, 0xF4, 0xB8]
+            ),
+            VSIZE_GUID
+        );
+    }
+
+    /// A VHDX file with only what the reader looks at: the signature, a region
+    /// table at 192 KiB pointing at a metadata table, and the virtual size item.
+    fn vhdx(virtual_size: u64, with_region: bool, with_vsize: bool) -> Vec<u8> {
+        let meta_off: u64 = 256 * 1024;
+        let mut f = vec![0u8; (meta_off + 128 * 1024) as usize];
+        f[..8].copy_from_slice(b"vhdxfile");
+        let r = 192 * 1024;
+        f[r..r + 4].copy_from_slice(b"regi");
+        f[r + 8..r + 12].copy_from_slice(&1u32.to_le_bytes());
+        if with_region {
+            f[r + 16..r + 32].copy_from_slice(&METADATA_GUID);
+            f[r + 32..r + 40].copy_from_slice(&meta_off.to_le_bytes());
+        }
+        let m = meta_off as usize;
+        f[m..m + 8].copy_from_slice(b"metadata");
+        f[m + 10..m + 12].copy_from_slice(&1u16.to_le_bytes());
+        if with_vsize {
+            f[m + 32..m + 48].copy_from_slice(&VSIZE_GUID);
+            f[m + 48..m + 52].copy_from_slice(&(64 * 1024u32).to_le_bytes());
+            let v = m + 64 * 1024;
+            f[v..v + 8].copy_from_slice(&virtual_size.to_le_bytes());
+        }
+        f
+    }
+
+    fn write(tmp: &Tmp, name: &str, bytes: &[u8]) -> String {
+        let p = tmp.file(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn vhdx_virtual_size_reads_the_size_from_the_metadata_region() {
+        let tmp = Tmp::new("vhdx");
+        let tib = 1u64 << 40;
+        assert_eq!(
+            vhdx_virtual_size(&write(&tmp, "a.vhdx", &vhdx(tib, true, true))),
+            Ok(tib)
+        );
+        assert_eq!(
+            vhdx_virtual_size(&write(&tmp, "b.vhdx", &vhdx(1, true, true))),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn vhdx_virtual_size_explains_each_way_a_file_can_be_wrong() {
+        let tmp = Tmp::new("vhdx-bad");
+        let err =
+            |name: &str, bytes: &[u8]| vhdx_virtual_size(&write(&tmp, name, bytes)).unwrap_err();
+        assert_eq!(err("notvhdx", &vec![0u8; 400_000]), "not a VHDX file");
+        assert_eq!(
+            err("nometa", &vhdx(1, false, true)),
+            "metadata region not found"
+        );
+        assert_eq!(
+            err("novsize", &vhdx(1, true, false)),
+            "virtual size item not found"
+        );
+        let mut bad_region = vhdx(1, true, true);
+        bad_region[192 * 1024] = b'x';
+        assert_eq!(
+            err("noregion", &bad_region),
+            "region table signature missing"
+        );
+        let mut bad_meta = vhdx(1, true, true);
+        bad_meta[256 * 1024] = b'x';
+        assert_eq!(
+            err("nomtable", &bad_meta),
+            "metadata table signature missing"
+        );
+        // Truncated right after the signature, and empty: errors, not panics.
+        assert!(!err("short", b"vhdxfile").is_empty());
+        assert!(!err("empty", b"").is_empty());
+        assert!(vhdx_virtual_size(&tmp.file("missing.vhdx"))
+            .unwrap_err()
+            .starts_with("open:"));
+    }
+
+    #[test]
+    fn a_huge_region_count_is_capped_not_trusted() {
+        let tmp = Tmp::new("vhdx-count");
+        let mut f = vhdx(1, true, true);
+        let r = 192 * 1024;
+        f[r + 8..r + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        // The one real entry is still found; no read past the table.
+        assert_eq!(vhdx_virtual_size(&write(&tmp, "c.vhdx", &f)), Ok(1));
+    }
+
+    #[test]
+    fn swap_files_lists_only_folders_that_hold_a_swap_vhdx() {
+        let tmp = Tmp::new("swap");
+        std::fs::create_dir_all(tmp.0.join("GUID-A")).unwrap();
+        std::fs::create_dir_all(tmp.0.join("GUID-B")).unwrap();
+        std::fs::write(tmp.0.join("GUID-A").join("swap.vhdx"), vec![0u8; 4096]).unwrap();
+        std::fs::write(tmp.0.join("GUID-B").join("other.txt"), b"x").unwrap();
+        std::fs::write(tmp.0.join("swap.vhdx"), b"not in a subfolder").unwrap();
+        let v = swap_files(&tmp.0.to_string_lossy());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0]["bytes"], 4096);
+        assert_eq!(v[0]["in_use"], false);
+        assert!(v[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("GUID-A\\swap.vhdx"));
+        assert!(v[0]["modified_ms"].is_number());
+        assert!(swap_files(&tmp.file("does-not-exist")).is_empty());
+    }
+
+    #[test]
+    fn file_in_use_is_true_only_while_another_handle_blocks_sharing() {
+        let tmp = Tmp::new("inuse");
+        let p = write(&tmp, "swap.vhdx", b"data");
+        assert!(!file_in_use(&p));
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        assert!(file_in_use(&p), "exclusive handle held");
+        drop(held);
+        assert!(!file_in_use(&p), "released");
+        // A file that does not exist is not "in use".
+        assert!(!file_in_use(&tmp.file("nope.vhdx")));
+    }
+
+    #[test]
+    fn find_size_reads_the_entry_and_returns_none_for_missing_files() {
+        let tmp = Tmp::new("find");
+        let p = tmp.file("f.bin");
+        let mut f = std::fs::File::create(&p).unwrap();
+        f.write_all(&[1u8; 1234]).unwrap();
+        drop(f);
+        assert_eq!(find_size(&p).map(|x| x.0), Some(1234));
+        assert!(find_size(&tmp.file("missing")).is_none());
+    }
+
+    #[test]
+    fn list_files_with_ext_matches_the_extension_in_any_case() {
+        let tmp = Tmp::new("ext");
+        for n in ["a.vhdx", "b.VHDX", "c.txt", "vhdx"] {
+            std::fs::write(tmp.file(n), b"x").unwrap();
+        }
+        let mut got = list_files_with_ext(&tmp.0.to_string_lossy(), "vhdx");
+        got.sort();
+        let names: Vec<_> = got
+            .iter()
+            .map(|p| {
+                Path::new(p)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, ["a.vhdx", "b.VHDX"]);
+        assert!(list_files_with_ext(&tmp.file("missing"), "vhdx").is_empty());
+    }
+}
