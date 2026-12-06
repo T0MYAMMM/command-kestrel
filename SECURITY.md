@@ -9,8 +9,8 @@ Please do not open a public issue. Use GitHub's private vulnerability reporting
 (**Security → Report a vulnerability** on the repository page) with steps to
 reproduce, the affected platform and version (`kestrel version`).
 
-You can expect a first reply within a week. Fixes are released as a new version
-and noted in the release notes.
+Only the latest release gets security fixes. You can expect a first reply within
+a week. Fixes are released as a new version and noted in the release notes.
 
 ## Scope
 

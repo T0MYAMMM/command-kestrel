@@ -14,19 +14,27 @@ pull requests are all welcome.
   human click.
 - Every number shown in the UI carries its source and a timestamp. A failing
   source marks its module unavailable with a reason; it must not crash the loop.
-- User-facing text exists in English and Indonesian: `tr!("English", "Indonesia")`
-  in Rust, and the dictionaries in `web/js/i18n.js` for the UI.
+- User-facing text exists in English and Indonesian: `tr!("English text", "Teks Indonesia")`
+  in Rust, and the dictionaries in `web/js/i18n.js` for the UI. The documentation
+  (README, `docs/`, this file) is in English only for now.
 
 ## Development
 
+You need a current stable Rust toolchain (no minimum version is declared) and
+Node.js 18 or newer (UI tests and JS syntax check). In WSL, run `make setup-tools`
+once for the Windows cross-build. Python with Playwright is needed only for
+`scripts/screenshots.py`.
+
 ```bash
-./kestrel            # build and run from the checkout (serves web/ from disk)
+./kestrel        # build and run from the checkout (serves web/ from disk)
 make check       # fmt, clippy -D warnings, JS syntax, tests: run before every push
 ```
 
 Useful while testing:
 
-- `KESTREL_PLATFORM=linux|wsl|windows|macos` forces a platform mode.
+- `KESTREL_PLATFORM=linux|wsl|windows|macos` forces a platform mode. The other
+  variables are listed in the
+  [guide](docs/guide.md#environment-variables).
 - `KESTREL_CONFIG=/tmp/test.toml` with `[server] port = 8799` and `[paths] db = "/tmp/test.db"`
   keeps a test instance away from your real one.
 - `kestrel check` prints one collection round as JSON.

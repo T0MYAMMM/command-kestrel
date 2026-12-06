@@ -57,7 +57,8 @@ a menu.
 .\kestrel-desk.exe --monitor auto --corner tr --interval 30
 ```
 
-`--monitor auto|primary|secondary`, `--corner tr|tl|br|bl`. To start it at
+`--monitor auto|primary|secondary`, `--corner tr|tl|br|bl`, `--interval <seconds>`
+(5 to 3600, default 30) and `--url <dashboard url>` (default `http://127.0.0.1:8765`). To start it at
 login, put a shortcut to it in `shell:startup`. From WSL, `scripts/desk.sh
 install|restart|remove` builds it, copies it to `%LOCALAPPDATA%\kestrel\bin` and adds
 the Startup entry.
@@ -88,8 +89,25 @@ Restart `kestrel` after editing.
 | `[paths]` | database, Docker CLI, WSL helper, optional cleanup script |
 | `[scan]` | folder scan roots |
 | `[ui]` | default language (`en` or `id`) |
+| `[retention]` | how long history is kept: raw readings for `raw_hours` (24), hourly averages for `hourly_days` (90) |
+| `[actions]` | `grace_seconds` (6): how long **Undo** stays available after you approve an action |
 
-The database lives in `~/.local/share/kestrel/` (Linux, WSL),
+### Environment variables
+
+None are required. Most are for testing and for the scripts in `scripts/`.
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `KESTREL_CONFIG` | `kestrel` | Config file to use instead of the default location |
+| `KESTREL_PLATFORM` | `kestrel` | Force a platform mode: `wsl`, `windows`, `linux` or `macos` |
+| `KESTREL_HOME` | `kestrel` | Source checkout folder (the `./kestrel` launcher sets it) |
+| `KESTREL_WEB_DIR` | `kestrel` | Serve the web UI from this folder instead of the copy embedded in the binary |
+| `KESTREL_DIR` | `kestrel-desk.exe` | Data folder shared with the daemon's approval flow (default `%LOCALAPPDATA%\kestrel`) |
+| `KESTREL_PORT` | `scripts/verify.sh`, `scripts/measure-overhead.sh` | Port of the running dashboard (default 8765) |
+| `KESTREL_DESK_ARGS`, `KESTREL_DESK_BIN` | `scripts/desk.sh` | Extra options for the widget; folder to copy it to |
+| `MCC_*` | `kestrel` | Names used in 0.1; copied to the matching `KESTREL_*` name when that is unset |
+
+The database lives in `~/.local/share/kestrel/` (Linux, WSL; `$XDG_DATA_HOME/kestrel/` when set),
 `~/Library/Application Support/kestrel/` (macOS) or `%LOCALAPPDATA%\kestrel\` (Windows).
 
 Alert levels: **critical** (coral), **watch** (amber), **info** (teal),
@@ -100,8 +118,8 @@ Alert levels: **critical** (coral), **watch** (amber), **info** (teal),
 Each recommendation has a **Review** button. The dialog shows the exact command
 (and the full PowerShell script for Windows steps), the estimated gain, the
 impact and risk, whether it needs admin rights or `wsl --shutdown`, and whether
-it can be undone. After **Approve & run**, the action waits 6 seconds with an
-**Undo** button. Every step is written to the activity log.
+it can be undone. After **Approve & run**, the action waits 6 seconds (`[actions]
+grace_seconds`) with an **Undo** button. Every step is written to the activity log.
 
 | Action | Platforms | Admin | Undo |
 |---|---|---|---|
@@ -176,7 +194,7 @@ See [SECURITY.md](../SECURITY.md) to report a vulnerability.
 
 ## Overhead
 
-Measured with `scripts/measure-overhead.sh` (WSL mode, Core Ultra 7 155U,
+Measured with `scripts/measure-overhead.sh` (WSL mode, a laptop with
 14 logical CPUs, 2026-11-29):
 
 | Mode | Collector (CPU · RAM) | Windows helper (CPU · RAM) |

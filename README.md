@@ -47,8 +47,11 @@ Download your system's archive from the
 | `kestrel-<version>-macos-universal.tar.gz` | macOS 12+ |
 
 Extract it, then run `kestrel` (or `kestrel.exe` on Windows) and open
-http://127.0.0.1:8765. On macOS, if Gatekeeper blocks the binary, run
-`xattr -d com.apple.quarantine ./kestrel` once.
+http://127.0.0.1:8765. The Windows and WSL archives also hold `kestrel-desk.exe`,
+the [desktop widget](docs/guide.md#desktop-widget-windows). On macOS, if Gatekeeper blocks the binary, run
+`xattr -d com.apple.quarantine ./kestrel` once. SSD health on Linux and macOS
+needs `smartctl`, and folder scans on macOS may need Full Disk Access; see
+[what needs admin rights](docs/guide.md#what-needs-admin-rights).
 
 To start it automatically when you log in:
 
@@ -61,8 +64,12 @@ kestrel autostart install
 ```bash
 git clone https://github.com/T0MYAMMM/command-kestrel
 cd command-kestrel
-./kestrel        # builds on first run (needs Rust), then starts the dashboard
+./kestrel        # builds on first run, then starts the dashboard
 ```
+
+You need a current stable [Rust](https://rustup.rs) toolchain (no minimum version
+is declared). `make test` and `make check` also need Node.js 18 or newer for the
+UI tests.
 
 Inside WSL, run `make setup-tools` once first; it installs what is needed to
 build the Windows helper.
@@ -70,8 +77,9 @@ build the Windows helper.
 ## More
 
 - [Guide](docs/guide.md): configuration, start at login, the Windows desktop
-  widget, approved actions, the MCP server for coding agents, admin rights,
-  privacy, overhead and architecture.
+  widget, approved actions, the read-only MCP server for coding agents
+  (`kestrel mcp`), environment variables, admin rights, privacy, overhead and
+  architecture.
 - [Metrics](docs/metrics.md): what every number means and where it comes from.
 - [Design](DESIGN.md): the visual direction and rules for the interface.
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
