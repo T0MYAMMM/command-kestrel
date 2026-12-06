@@ -15,6 +15,7 @@ use crate::analysis::{Analysis, Extras};
 use crate::cmd;
 use crate::config::Config;
 use crate::ctx::Ctx;
+use crate::db::Queued;
 use crate::events::Msg;
 use crate::platform::Mode;
 use crate::state::State;
@@ -730,9 +731,13 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
             .unwrap_or_else(|| tr!("action not available", "tindakan tidak tersedia")));
     }
     let at = now_ms() + ctx.cfg.actions.grace_seconds * 1000;
-    let id = ctx
+    let id = match ctx
         .db
-        .create_run(&plan.id, &plan.title, at, &plan.command, plan.est_bytes)?;
+        .create_run(&plan.id, &plan.title, at, &plan.command, plan.est_bytes)?
+    {
+        Queued::New(id) => id,
+        Queued::Busy(run) => return Err(already_active(run)),
+    };
     ctx.db.event_msg(
         "info",
         "action",
@@ -742,6 +747,14 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
         ),
     );
     Ok(id)
+}
+
+/// Why a second approval of the same fix was refused.
+fn already_active(run: i64) -> String {
+    tr!(
+        "This fix is already queued or running (run {run}). Wait for it to finish, or cancel it first.",
+        "Perbaikan ini sudah dijadwalkan atau sedang berjalan (run {run}). Tunggu sampai selesai, atau batalkan dulu."
+    )
 }
 
 /// Undo: cancel a pending run, or restore the backup of a finished reversible run.
@@ -1275,6 +1288,16 @@ pub fn total_estimate(plans: &[Plan]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_reads_as_a_sentence_in_both_languages() {
+        for lang in ["en", "id"] {
+            let msg = crate::i18n::with_lang(lang, || already_active(7));
+            assert!(msg.contains("(run 7)"), "{msg}");
+            // Shown to people as is, not run through the tool-error mapper.
+            assert!(!crate::errors::looks_raw(&msg), "{lang}: {msg}");
+        }
+    }
 
     #[test]
     fn one_shared_fix_count() {

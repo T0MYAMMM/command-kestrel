@@ -61,6 +61,15 @@ pub struct Point {
     pub max: f64,
 }
 
+/// Result of queueing an approved action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// A new pending run with this id.
+    New(i64),
+    /// A run of the same action is already active; nothing was queued.
+    Busy(i64),
+}
+
 impl Db {
     /// Open (and create) the database file.
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -496,7 +505,9 @@ impl Db {
         })
     }
 
-    /// Create an action run in `pending` state.
+    /// Create an action run in `pending` state, unless a run of the same
+    /// action is still pending, running or waiting on Windows. The check and
+    /// the insert happen under one lock, so two clicks cannot both queue.
     pub fn create_run(
         &self,
         action_id: &str,
@@ -504,13 +515,23 @@ impl Db {
         execute_at: u64,
         command: &str,
         est: Option<u64>,
-    ) -> Result<i64, String> {
+    ) -> Result<Queued, String> {
         self.with(|c| {
+            let active: Option<i64> = c
+                .query_row(
+                    "SELECT id FROM runs WHERE action_id = ?1 AND status IN ('pending', 'running', 'external') ORDER BY id DESC LIMIT 1",
+                    params![action_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = active {
+                return Ok(Queued::Busy(id));
+            }
             c.execute(
                 "INSERT INTO runs(action_id, title, created_ts, execute_at, status, command, est_bytes) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
                 params![action_id, title, now_ms() as i64, execute_at as i64, command, est.map(|v| v as i64)],
             )?;
-            Ok(c.last_insert_rowid())
+            Ok(Queued::New(c.last_insert_rowid()))
         })
     }
 
@@ -926,13 +947,41 @@ mod tests {
         assert_eq!(v, 2);
     }
 
+    fn queue(db: &Db, action: &str) -> Queued {
+        db.create_run(action, "X", now_ms() + 5000, "cmd", None)
+            .unwrap()
+    }
+
     #[test]
     fn run_cancel_only_when_pending() {
         let db = Db::memory();
-        let id = db
-            .create_run("x", "X", now_ms() + 5000, "cmd", None)
-            .unwrap();
+        let Queued::New(id) = queue(&db, "x") else {
+            panic!("first run must queue");
+        };
         assert!(db.cancel_pending(id));
         assert!(!db.cancel_pending(id));
+    }
+
+    #[test]
+    fn second_approve_of_an_active_run_is_refused() {
+        let db = Db::memory();
+        let Queued::New(id) = queue(&db, "compact-vhdx") else {
+            panic!("first run must queue");
+        };
+        // Pending, running and external all block a second run.
+        for status in ["pending", "running", "external"] {
+            db.update_run(id, status, None, None).unwrap();
+            assert_eq!(queue(&db, "compact-vhdx"), Queued::Busy(id), "{status}");
+        }
+        // Another action is independent.
+        assert!(matches!(queue(&db, "docker-prune"), Queued::New(_)));
+        // Once the run has finished, the same fix can be approved again.
+        for status in ["done", "failed", "cancelled", "reverted"] {
+            db.update_run(id, status, None, None).unwrap();
+            let Queued::New(next) = queue(&db, "compact-vhdx") else {
+                panic!("{status} must not block");
+            };
+            assert!(db.cancel_pending(next));
+        }
     }
 }
