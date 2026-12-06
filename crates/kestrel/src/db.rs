@@ -640,6 +640,18 @@ impl Db {
         .unwrap_or_default()
     }
 
+    /// Ids of the latest failed runs of one action, newest first.
+    pub fn failed_runs_of(&self, action_id: &str, limit: u32) -> Vec<i64> {
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT id FROM runs WHERE action_id = ?1 AND status = 'failed' ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = st.query_map(params![action_id, limit], |r| r.get(0))?;
+            rows.collect()
+        })
+        .unwrap_or_default()
+    }
+
     /// Mark one pending run as cancelled (the Undo button). Returns true if it was pending.
     pub fn cancel_pending(&self, id: i64) -> bool {
         self.with(|c| c.execute("UPDATE runs SET status = 'cancelled', finished_ts = ?2 WHERE id = ?1 AND status = 'pending'", params![id, now_ms() as i64]))

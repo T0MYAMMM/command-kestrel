@@ -730,6 +730,18 @@ pub fn approve(ctx: &Ctx, plan: &Plan) -> Result<i64, String> {
             .clone()
             .unwrap_or_else(|| tr!("action not available", "tindakan tidak tersedia")));
     }
+    // A run marked failed (interrupted, timed out) may still be running on
+    // Windows; a second elevated script must not start next to it.
+    let dir = PathBuf::from(host_path(ctx, &actions_dir(ctx)));
+    let now = std::time::SystemTime::now();
+    if let Some(run) = ctx
+        .db
+        .failed_runs_of(&plan.id, 3)
+        .into_iter()
+        .find(|run| script_may_be_running(&dir, *run, now))
+    {
+        return Err(script_still_running(run));
+    }
     let at = now_ms() + ctx.cfg.actions.grace_seconds * 1000;
     let id = match ctx
         .db
@@ -767,6 +779,36 @@ pub(crate) fn interrupted_text() -> String {
     tr!(
         "Kestrel stopped while this fix was running, so it may not have finished. Check the result, then run it again if needed.",
         "Kestrel berhenti saat perbaikan ini berjalan, jadi mungkin belum selesai. Periksa hasilnya, lalu jalankan lagi bila perlu."
+    )
+}
+
+/// A Windows script with no result after this long counts as ended (the
+/// desk widget's watchdog uses the same rule).
+const SCRIPT_MAX_AGE: Duration = Duration::from_secs(3 * 3600);
+
+/// True while run `id`'s Windows script may still be running: `run-<id>.ps1`
+/// is in `dir`, has no result file (`.done`, or `.done.read` once Kestrel read
+/// it) and is younger than [`SCRIPT_MAX_AGE`].
+fn script_may_be_running(dir: &std::path::Path, id: i64, now: std::time::SystemTime) -> bool {
+    let script = dir.join(format!("run-{id}.ps1"));
+    let Ok(modified) = std::fs::metadata(&script).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let finished = ["done", "done.read"]
+        .iter()
+        .any(|ext| dir.join(format!("run-{id}.{ext}")).exists());
+    let young = now
+        .duration_since(modified)
+        .map(|age| age < SCRIPT_MAX_AGE)
+        .unwrap_or(true);
+    !finished && young
+}
+
+/// Why a new approval waits for an earlier run's Windows script.
+fn script_still_running(run: i64) -> String {
+    tr!(
+        "An earlier run of this fix (run {run}) may still be running on Windows, even though it was marked failed. Wait until that window closes, or up to 3 hours after it started, then try again.",
+        "Run sebelumnya dari perbaikan ini (run {run}) mungkin masih berjalan di Windows, walau sudah ditandai gagal. Tunggu sampai jendelanya tertutup, atau sampai 3 jam sejak dimulai, lalu coba lagi."
     )
 }
 
@@ -1395,11 +1437,61 @@ mod tests {
     #[test]
     fn refusal_reads_as_a_sentence_in_both_languages() {
         for lang in ["en", "id"] {
-            let msg = crate::i18n::with_lang(lang, || already_active(7));
-            assert!(msg.contains("(run 7)"), "{msg}");
-            // Shown to people as is, not run through the tool-error mapper.
-            assert!(!crate::errors::looks_raw(&msg), "{lang}: {msg}");
+            for msg in [
+                crate::i18n::with_lang(lang, || already_active(7)),
+                crate::i18n::with_lang(lang, || script_still_running(7)),
+            ] {
+                assert!(msg.contains("(run 7)"), "{msg}");
+                // Shown to people as is, not run through the tool-error mapper.
+                assert!(!crate::errors::looks_raw(&msg), "{lang}: {msg}");
+            }
         }
+    }
+
+    /// A temp folder removed when the test ends, also when it fails.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_windows_script_without_a_result_blocks_for_three_hours() {
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("kestrel-actions-test-{}", std::process::id())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let now = std::time::SystemTime::now();
+        assert!(!script_may_be_running(&dir.0, 5, now), "no script");
+        std::fs::write(dir.0.join("run-5.ps1"), "x").unwrap();
+        assert!(script_may_be_running(&dir.0, 5, now));
+        assert!(!script_may_be_running(&dir.0, 6, now), "other run");
+        // Older than the limit: counts as ended.
+        let later = now + SCRIPT_MAX_AGE + Duration::from_secs(60);
+        assert!(!script_may_be_running(&dir.0, 5, later));
+        // A result file, read or not, means it finished.
+        std::fs::write(dir.0.join("run-5.done.read"), "{}").unwrap();
+        assert!(!script_may_be_running(&dir.0, 5, now));
+        std::fs::remove_file(dir.0.join("run-5.done.read")).unwrap();
+        std::fs::write(dir.0.join("run-5.done"), "{}").unwrap();
+        assert!(!script_may_be_running(&dir.0, 5, now));
+    }
+
+    #[test]
+    fn failed_runs_of_one_action_newest_first() {
+        let db = crate::db::Db::memory();
+        let mut ids = Vec::new();
+        for a in ["x", "y", "x"] {
+            let crate::db::Queued::New(id) = db.create_run(a, "T", 1, "c", None).unwrap() else {
+                panic!("must queue");
+            };
+            db.update_run(id, "failed", None, None).unwrap();
+            ids.push(id);
+        }
+        assert_eq!(db.failed_runs_of("x", 3), vec![ids[2], ids[0]]);
+        assert!(db.failed_runs_of("z", 3).is_empty());
     }
 
     #[test]
