@@ -1,13 +1,14 @@
 //! Client for the long-lived Windows helper (`kestrel.exe helper`) started through
 //! WSL interop. One process, JSON lines both ways; it is restarted with a
-//! back-off if it dies.
+//! back-off if it dies, and killed (then restarted) when it stops answering:
+//! [`HUNG_AFTER`] timeouts in a row with no reply in between.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,11 @@ use serde_json::{json, Value};
 use crate::util::now_ms;
 
 type Pending = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
+
+/// Timeouts in a row, with no reply in between, after which the helper
+/// counts as hung. One slow call is not enough: a UAC prompt or a long scan
+/// runs on its own thread on the Windows side while `fast` keeps answering.
+const HUNG_AFTER: u32 = 3;
 
 struct Proc {
     child: Child,
@@ -29,6 +35,8 @@ pub struct Helper {
     pending: Pending,
     next_id: AtomicU64,
     status: Arc<Mutex<HelperStatus>>,
+    /// Timeouts since the last reply.
+    timeouts: AtomicU32,
 }
 
 /// What the UI shows about the helper.
@@ -51,6 +59,7 @@ impl Helper {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
             status: Arc::new(Mutex::new(HelperStatus::default())),
+            timeouts: AtomicU32::new(0),
         })
     }
 
@@ -119,6 +128,7 @@ impl Helper {
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let pending = self.pending.clone();
         let status = self.status.clone();
+        let child_pid = child.id();
         std::thread::Builder::new()
             .name("helper-reader".into())
             .spawn(move || {
@@ -139,9 +149,13 @@ impl Helper {
                         let _ = tx.send(v);
                     }
                 }
+                // Only if this is still the current process: a killed helper's
+                // reader may finish after its replacement has started.
                 if let Ok(mut s) = status.lock() {
-                    s.pid = None;
-                    s.last_error = Some(tr!("helper stdout closed", "stdout helper tertutup"));
+                    if s.pid == Some(child_pid) {
+                        s.pid = None;
+                        s.last_error = Some(tr!("helper stdout closed", "stdout helper tertutup"));
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -197,6 +211,7 @@ impl Helper {
         }
         match rx.recv_timeout(timeout) {
             Ok(v) => {
+                self.timeouts.store(0, Ordering::Relaxed);
                 if v["ok"].as_bool() == Some(true) {
                     Ok(v["data"].clone())
                 } else {
@@ -206,14 +221,115 @@ impl Helper {
                         .unwrap_or_else(|| tr!("helper error", "error helper")))
                 }
             }
-            Err(_) => {
+            Err(RecvTimeoutError::Timeout) => {
                 self.pending.lock().ok().map(|mut p| p.remove(&id));
+                if self.timeouts.fetch_add(1, Ordering::Relaxed) + 1 >= HUNG_AFTER {
+                    self.kill_hung();
+                }
                 Err(tr!("helper timeout ({cmd})", "helper timeout ({cmd})"))
             }
+            // The helper was killed while this call waited.
+            Err(RecvTimeoutError::Disconnected) => Err(not_running()),
+        }
+    }
+
+    /// Kill a helper that stopped answering; the next call starts a new one.
+    /// Calls still waiting on it return at once instead of at their timeout.
+    fn kill_hung(&self) {
+        self.timeouts.store(0, Ordering::Relaxed);
+        let old = self.proc.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut p) = old {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+        if let Ok(mut p) = self.pending.lock() {
+            p.clear();
+        }
+        self.set_dead(&tr!(
+            "helper stopped answering; restarting it",
+            "helper berhenti merespons; dijalankan ulang"
+        ));
+        // Restart on the next call, without the back-off for a helper that
+        // failed to start: reaching HUNG_AFTER timeouts already took a while.
+        if let Ok(mut s) = self.status.lock() {
+            s.last_attempt = None;
         }
     }
 }
 
 fn not_running() -> String {
     tr!("helper not running", "helper tidak berjalan")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A stand-in helper: answers `ping`, never answers anything else.
+    fn fake_helper(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("kestrel-fake-helper-{}-{name}", std::process::id()));
+        let script = r#"#!/bin/sh
+while read -r line; do
+  case "$line" in
+    *'"ping"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+      printf '{"id":%s,"ok":true,"data":"pong"}\n' "$id"
+      ;;
+  esac
+done
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn alive(pid: u32) -> bool {
+        // Signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[test]
+    fn hung_helper_is_killed_and_restarted() {
+        let path = fake_helper("hung");
+        let h = Helper::new(path.clone());
+        let short = Duration::from_millis(150);
+        assert_eq!(
+            h.call("ping", json!({}), Duration::from_secs(5)).unwrap(),
+            "pong"
+        );
+        let first = h.status().pid.expect("started");
+
+        // Timeouts below the threshold, then a reply: the count starts over.
+        for _ in 0..HUNG_AFTER - 1 {
+            assert!(h.call("fast", json!({}), short).is_err());
+        }
+        assert!(h.call("ping", json!({}), Duration::from_secs(5)).is_ok());
+        for _ in 0..HUNG_AFTER - 1 {
+            assert!(h.call("fast", json!({}), short).is_err());
+        }
+        assert_eq!(h.status().pid, Some(first), "not hung yet");
+
+        // One more timeout in a row: the helper is killed.
+        assert!(h.call("fast", json!({}), short).is_err());
+        let st = h.status();
+        assert_eq!(st.pid, None);
+        assert!(st.last_error.is_some());
+        assert!(!alive(first), "old helper process is gone");
+
+        // The next call starts a new one, which answers.
+        assert_eq!(
+            h.call("ping", json!({}), Duration::from_secs(5)).unwrap(),
+            "pong"
+        );
+        let st = h.status();
+        let second = st.pid.expect("restarted");
+        assert_ne!(second, first);
+        assert_eq!(st.restarts, 1);
+
+        h.kill_hung();
+        assert!(!alive(second));
+        let _ = std::fs::remove_file(path);
+    }
 }

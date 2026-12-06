@@ -245,6 +245,8 @@ pub fn explain(raw: &str) -> Explained {
             "gagal menulis ke helper",
             "helper stdout closed",
             "stdout helper tertutup",
+            "helper stopped answering",
+            "helper berhenti merespons",
             "could not start helper",
             "helper tidak bisa dijalankan",
             "helper error",
@@ -758,6 +760,20 @@ mod tests {
             let id = with_lang("id", || explain(raw));
             assert_eq!(id.cause, "Sisi Windows tidak menjawab tepat waktu.");
             assert!(!id.text().contains("helper timeout"));
+        }
+    }
+
+    #[test]
+    fn hung_helper_restart_reads_as_helper_down() {
+        for raw in [
+            "helper stopped answering; restarting it",
+            "helper berhenti merespons; dijalankan ulang",
+        ] {
+            assert_eq!(
+                with_lang("en", || explain(raw)).code,
+                "helper_down",
+                "{raw}"
+            );
         }
     }
 
